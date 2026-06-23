@@ -26,6 +26,7 @@ class ORCLayeringTests(unittest.TestCase):
 
         builder = orc.LLJITBuilder()
         builder.set_codegen_opt_level(2)
+        builder.set_platform_setup("inactive")
         builder.set_link_process_symbols_by_default(False)
         jit = builder.create()
         try:
@@ -101,6 +102,37 @@ class ORCLayeringTests(unittest.TestCase):
         self.assertTrue(compiler.closed)
         with self.assertRaises(InvalidStateError):
             _ = compiler.mangling_options
+
+    def test_layer_describe_returns_stable_diagnostic_snapshots(self) -> None:
+        builder = orc.LLJITBuilder()
+        builder.set_jit_link_enabled(True)
+        jit = builder.create()
+        try:
+            ir_info = jit.ir_compile_layer.describe()
+            self.assertIsInstance(ir_info, orc.IRLayerInfo)
+            self.assertEqual(ir_info.kind, "IRCompileLayer")
+            self.assertIsInstance(ir_info.clone_to_new_context_on_emit, bool)
+            self.assertEqual(ir_info.compiler_kind, "IRCompiler")
+            self.assertIsInstance(ir_info.compiler_mangling_options, orc.IRManglingOptions)
+            self.assertEqual(ir_info.to_dict()["compiler_kind"], "IRCompiler")
+            self.assertIn("emulated_tls", ir_info.to_dict()["compiler_mangling_options"])
+
+            transform_info = jit.ir_transform_layer.describe()
+            self.assertEqual(transform_info.kind, "IRTransformLayer")
+            self.assertIsNone(transform_info.compiler_kind)
+            self.assertIsNone(transform_info.compiler_mangling_options)
+
+            object_info = jit.object_linking_layer.describe()
+            self.assertIsInstance(object_info, orc.ObjectLayerInfo)
+            self.assertEqual(object_info.kind, "ObjectLayer")
+            self.assertIsInstance(object_info.is_jitlink, bool)
+            self.assertIsInstance(object_info.plugin_capabilities, orc.ObjectLayerPluginCapabilities)
+            self.assertEqual(
+                object_info.to_dict()["plugin_capabilities"]["is_object_linking_layer"],
+                object_info.plugin_capabilities.is_object_linking_layer,
+            )
+        finally:
+            jit.close()
 
     def test_ir_transform_callback_can_observe_module_ir(self) -> None:
         ir = """
@@ -209,6 +241,58 @@ class ORCLayeringTests(unittest.TestCase):
             symbol = second_jit.lookup(jd, "cached_answer")
             fn = ctypes.CFUNCTYPE(ctypes.c_int64)(symbol.address)
             self.assertEqual(fn(), 42)
+            self.assertGreaterEqual(len(cache.get_calls), 2)
+        finally:
+            second_jit.close()
+
+    def test_lazy_builder_object_cache_can_reuse_compiled_object(self) -> None:
+        compile_ir = """
+        define i64 @lazy_cached_answer() {
+        entry:
+          ret i64 52
+        }
+        """
+        stale_ir = compile_ir.replace("ret i64 52", "ret i64 2")
+
+        class MemoryObjectCache:
+            def __init__(self) -> None:
+                self.objects: dict[str, bytes] = {}
+                self.get_calls: list[tuple[str, bytes]] = []
+                self.notify_calls: list[tuple[str, bytes, int]] = []
+
+            def get_object(self, name: str, module_ir: bytes) -> bytes | None:
+                self.get_calls.append((name, module_ir))
+                return self.objects.get(name)
+
+            def notify_object_compiled(self, name: str, module_ir: bytes, object_bytes: bytes) -> None:
+                self.notify_calls.append((name, module_ir, len(object_bytes)))
+                self.objects[name] = object_bytes
+
+        cache = MemoryObjectCache()
+
+        first_builder = orc.LLLazyJITBuilder().set_lazy_partition_function("compile-whole-module")
+        first_builder.set_object_cache(cache)
+        first_jit = first_builder.create()
+        try:
+            jd = first_jit.create_jit_dylib("lazy_object_cache_first")
+            first_jit.add_lazy_ir(jd, compile_ir, source_name="lazy-cached-answer.ll")
+            symbol = first_jit.lookup(jd, "lazy_cached_answer")
+            fn = ctypes.CFUNCTYPE(ctypes.c_int64)(symbol.address)
+            self.assertEqual(fn(), 52)
+            self.assertIn("lazy-cached-answer.ll", cache.objects)
+            self.assertTrue(cache.notify_calls)
+        finally:
+            first_jit.close()
+
+        second_builder = orc.LLLazyJITBuilder().set_lazy_partition_function("compile-whole-module")
+        second_builder.set_object_cache(cache)
+        second_jit = second_builder.create()
+        try:
+            jd = second_jit.create_jit_dylib("lazy_object_cache_second")
+            second_jit.add_lazy_ir(jd, stale_ir, source_name="lazy-cached-answer.ll")
+            symbol = second_jit.lookup(jd, "lazy_cached_answer")
+            fn = ctypes.CFUNCTYPE(ctypes.c_int64)(symbol.address)
+            self.assertEqual(fn(), 52)
             self.assertGreaterEqual(len(cache.get_calls), 2)
         finally:
             second_jit.close()

@@ -1,4 +1,19 @@
-# lljit Complete Design
+# DEPRECATED: lljit Complete Public Package Design
+
+This document is deprecated.
+
+It records the previous direction: building `lljit` as a broad public Python
+package that exposes most ORC / LLJIT capabilities. The current project
+direction is narrower: use the `lljit` submodule as a Cy-specific native JIT
+backend and expose only the interfaces needed by cy-lang.
+
+The active design is now:
+
+- `.codex/cy-lang-lljit-design.md`
+
+Keep this document only as historical context and as a source of reusable
+technical notes. Do not use it as the implementation target unless the project
+explicitly returns to the public-package plan.
 
 ## 1. Project Positioning
 
@@ -581,12 +596,15 @@ class LLJIT:
         features: str | None = None,
         opt_level: int | None = None,
         use_jitlink: bool | None = None,
-        process_symbols: bool = False,
-        auto_mangle: bool = True,
+        process_symbols: bool | None = None,
+        auto_mangle: bool | None = None,
     ) -> None: ...
 
     def __enter__(self) -> LLJIT: ...
     def __exit__(self, exc_type, exc, tb) -> None: ...
+
+    @property
+    def options(self) -> LLJITOptions: ...
 
     @property
     def closed(self) -> bool: ...
@@ -723,7 +741,7 @@ class LLJIT:
 
 Behavioral rules:
 
-- Constructor keyword arguments override `LLJITOptions` fields.
+- Constructor keyword arguments override `LLJITOptions` fields. Boolean keyword arguments use `None` as the "not supplied" sentinel so callers can explicitly override an option value to either `False` or `True`.
 - `auto_mangle=True` means high-level symbol APIs accept logical symbol names by default.
 - `create_library(..., replace=False)` raises if the name already exists.
 - `remove_library()` unloads all resources owned by that `Library`.

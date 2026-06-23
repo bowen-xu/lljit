@@ -122,6 +122,24 @@ class ORCObjectLoadingTests(unittest.TestCase):
             finally:
                 jit.close()
 
+    def test_basic_object_materialization_unit_descriptor_can_be_defined(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _object_path, object_bytes = _build_object(Path(tmp))
+
+            jit = orc.LLJITBuilder().create()
+            try:
+                jd = jit.create_jit_dylib("object_descriptor_materialization_unit")
+                unit = orc.BasicObjectLayerMaterializationUnit(object_bytes, object_name="compiled_add.o")
+
+                tracker = jd.define_materialization_unit(unit)
+
+                self.assertIsInstance(tracker, orc.ResourceTracker)
+                symbol = jit.lookup(jd, "compiled_add")
+                fn = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64, ctypes.c_int64)(symbol.address)
+                self.assertEqual(fn(38, 4), 42)
+            finally:
+                jit.close()
+
     def test_define_object_materialization_unit_accepts_object_file_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             object_path, _object_bytes = _build_object(Path(tmp))
@@ -165,6 +183,42 @@ class ORCObjectLoadingTests(unittest.TestCase):
                 symbol = jit.lookup(jd, "compiled_add")
                 fn = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64, ctypes.c_int64)(symbol.address)
                 self.assertEqual(fn(1, 41), 42)
+            finally:
+                jit.close()
+
+    def test_static_library_generator_path_materializes_member_on_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_path, _archive_bytes = _build_archive(Path(tmp))
+
+            jit = orc.LLJITBuilder().create()
+            try:
+                jd = jit.create_jit_dylib("archive_generator_path")
+                generator = jd.add_generator(orc.generator_for_static_library(str(archive_path)))
+
+                symbol = jit.lookup(jd, "compiled_add")
+                fn = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64, ctypes.c_int64)(symbol.address)
+
+                self.assertIsInstance(generator, orc.StaticLibraryDefinitionGenerator)
+                self.assertEqual(fn(30, 12), 42)
+            finally:
+                jit.close()
+
+    def test_static_library_generator_bytes_can_be_removed_before_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _archive_path, archive_bytes = _build_archive(Path(tmp))
+
+            jit = orc.LLJITBuilder().create()
+            try:
+                jd = jit.create_jit_dylib("archive_generator_bytes_removed")
+                generator = jd.add_generator(
+                    orc.generator_for_static_library(archive_bytes, archive_name="libcompiled_add.a")
+                )
+
+                generator.remove()
+
+                self.assertTrue(generator.closed)
+                with self.assertRaises(SymbolNotFoundError):
+                    jit.lookup(jd, "compiled_add")
             finally:
                 jit.close()
 

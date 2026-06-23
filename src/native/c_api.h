@@ -28,8 +28,11 @@ typedef struct lljit_ir_layer lljit_ir_layer_t;
 typedef struct lljit_object_layer lljit_object_layer_t;
 typedef struct lljit_object_linking_layer_plugin lljit_object_linking_layer_plugin_t;
 typedef struct lljit_ir_compiler lljit_ir_compiler_t;
+typedef struct lljit_indirect_stubs_manager lljit_indirect_stubs_manager_t;
+typedef struct lljit_lazy_call_through_manager lljit_lazy_call_through_manager_t;
 typedef struct lljit_transform_output lljit_transform_output_t;
 typedef struct lljit_materialization_result lljit_materialization_result_t;
+typedef struct lljit_materialization_responsibility lljit_materialization_responsibility_t;
 typedef struct lljit_error lljit_error_t;
 
 typedef enum lljit_error_kind {
@@ -74,6 +77,18 @@ typedef int (*lljit_object_cache_notify_callback_t)(
     lljit_transform_output_t *output,
     void *user_data);
 
+typedef int (*lljit_notify_created_callback_t)(
+    const char *target_triple,
+    const char *data_layout,
+    const char *main_jitdylib_name,
+    lljit_transform_output_t *output,
+    void *user_data);
+
+typedef int (*lljit_lazy_call_through_notify_resolved_callback_t)(
+    uint64_t resolved_address,
+    lljit_transform_output_t *output,
+    void *user_data);
+
 typedef int (*lljit_absolute_materialization_callback_t)(
     const char *unit_name,
     const char **symbols,
@@ -88,6 +103,19 @@ typedef void (*lljit_absolute_discard_callback_t)(
 
 typedef int (*lljit_symbol_predicate_callback_t)(
     const char *symbol,
+    void *user_data);
+
+typedef int (*lljit_definition_generator_callback_t)(
+    const char **symbols,
+    const uint8_t *symbol_lookup_flags,
+    uint64_t symbol_count,
+    int lookup_kind,
+    int jitdylib_lookup_flags,
+    lljit_transform_output_t *output,
+    void *user_data);
+
+typedef void (*lljit_error_reporter_callback_t)(
+    const char *message,
     void *user_data);
 
 typedef int (*lljit_resource_manager_remove_callback_t)(
@@ -107,15 +135,30 @@ typedef int (*lljit_ir_layer_notify_compiled_callback_t)(
     uint64_t symbol_count,
     void *user_data);
 
+typedef enum lljit_lazy_partition_function {
+    LLJIT_LAZY_PARTITION_FUNCTION_DEFAULT = 0,
+    LLJIT_LAZY_PARTITION_FUNCTION_COMPILE_REQUESTED = 1,
+    LLJIT_LAZY_PARTITION_FUNCTION_COMPILE_WHOLE_MODULE = 2,
+} lljit_lazy_partition_function_t;
+
 typedef struct lljit_engine_options {
     const char *target_triple;
+    const char *data_layout;
     const char *cpu;
     const char *features;
     int opt_level;
     int use_jitlink;
+    /* -1 preserves LLVM's builder default; 0/1 explicitly disables/enables it. */
     int expose_current_process_symbols;
     int num_compile_threads;
     int support_concurrent_compilation;
+    int platform_setup;
+    int compile_function_creator;
+    int pre_platform_eh_frame_registration_plugin;
+    int pre_platform_unwind_info_registration_plugin;
+    int process_symbols_jitdylib_setup;
+    uint64_t lazy_compile_failure_addr;
+    int lazy_partition_function;
 } lljit_engine_options_t;
 
 typedef struct lljit_result_u64 {
@@ -151,6 +194,13 @@ typedef struct lljit_call_result_i32 {
     int32_t value;
     lljit_error_t *error;
 } lljit_call_result_i32_t;
+
+typedef struct lljit_call_result_ptr {
+    int ok;
+    int uncaught_exception;
+    uint64_t value;
+    lljit_error_t *error;
+} lljit_call_result_ptr_t;
 
 typedef struct lljit_call_result_void {
     int ok;
@@ -281,6 +331,10 @@ typedef struct lljit_ir_mangling_options {
 
 LLJIT_NATIVE_EXPORT uint32_t lljit_native_abi_version(void);
 LLJIT_NATIVE_EXPORT const char *lljit_native_package_version(void);
+LLJIT_NATIVE_EXPORT const char *lljit_native_build_type(void);
+LLJIT_NATIVE_EXPORT const char *lljit_native_compiler_id(void);
+LLJIT_NATIVE_EXPORT const char *lljit_native_compiler_version(void);
+LLJIT_NATIVE_EXPORT const char *lljit_llvm_config_path(void);
 
 LLJIT_NATIVE_EXPORT const char *lljit_llvm_version(void);
 LLJIT_NATIVE_EXPORT uint32_t lljit_llvm_version_major(void);
@@ -288,6 +342,7 @@ LLJIT_NATIVE_EXPORT uint32_t lljit_llvm_version_minor(void);
 LLJIT_NATIVE_EXPORT uint32_t lljit_llvm_version_patch(void);
 
 LLJIT_NATIVE_EXPORT const char *lljit_default_triple(void);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_supported_targets(void);
 LLJIT_NATIVE_EXPORT uint64_t lljit_eh_test_throw_i64_address(void);
 LLJIT_NATIVE_EXPORT uint64_t lljit_eh_test_personality_address(void);
 LLJIT_NATIVE_EXPORT uint64_t lljit_eh_test_cxa_begin_catch_address(void);
@@ -308,6 +363,62 @@ LLJIT_NATIVE_EXPORT void lljit_transform_output_set_bytes(
 LLJIT_NATIVE_EXPORT void lljit_transform_output_set_error(
     lljit_transform_output_t *output,
     const char *message);
+LLJIT_NATIVE_EXPORT lljit_indirect_stubs_manager_t *lljit_local_indirect_stubs_manager_create(
+    const char *target_triple,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT void lljit_indirect_stubs_manager_destroy(
+    lljit_indirect_stubs_manager_t *manager);
+LLJIT_NATIVE_EXPORT int lljit_indirect_stubs_manager_is_closed(
+    lljit_indirect_stubs_manager_t *manager);
+LLJIT_NATIVE_EXPORT int lljit_indirect_stubs_manager_create_stub(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name,
+    uint64_t address,
+    uint32_t flags,
+    uint32_t target_flags,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_indirect_stubs_manager_create_stubs(
+    lljit_indirect_stubs_manager_t *manager,
+    const char **names,
+    const uint64_t *addresses,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t stub_count,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_result_symbol_t lljit_indirect_stubs_manager_find_stub(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name,
+    int exported_stubs_only);
+LLJIT_NATIVE_EXPORT lljit_result_symbol_t lljit_indirect_stubs_manager_find_pointer(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name);
+LLJIT_NATIVE_EXPORT int lljit_indirect_stubs_manager_update_pointer(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name,
+    uint64_t address,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_lazy_call_through_manager_t *lljit_local_lazy_call_through_manager_create(
+    lljit_engine_t *engine,
+    uint64_t error_handler_address,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT void lljit_lazy_call_through_manager_destroy(
+    lljit_lazy_call_through_manager_t *manager);
+LLJIT_NATIVE_EXPORT int lljit_lazy_call_through_manager_is_closed(
+    lljit_lazy_call_through_manager_t *manager);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_lazy_call_through_manager_get_trampoline(
+    lljit_lazy_call_through_manager_t *manager,
+    lljit_jitdylib_t *source_jitdylib,
+    const char *symbol,
+    int mangle);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_lazy_call_through_manager_get_trampoline_with_notify(
+    lljit_lazy_call_through_manager_t *manager,
+    lljit_jitdylib_t *source_jitdylib,
+    const char *symbol,
+    int mangle,
+    lljit_lazy_call_through_notify_resolved_callback_t notify_resolved,
+    void *user_data);
+LLJIT_NATIVE_EXPORT uint64_t lljit_lazy_call_through_manager_last_resolved_address(
+    lljit_lazy_call_through_manager_t *manager);
 LLJIT_NATIVE_EXPORT void lljit_materialization_result_set_error(
     lljit_materialization_result_t *result,
     const char *message);
@@ -330,6 +441,16 @@ LLJIT_NATIVE_EXPORT void lljit_materialization_result_defer_symbols(
     lljit_materialization_result_t *result,
     const char **symbols,
     uint64_t symbol_count);
+LLJIT_NATIVE_EXPORT void lljit_materialization_result_replace_absolute_symbol(
+    lljit_materialization_result_t *result,
+    const char *name,
+    uint64_t address);
+LLJIT_NATIVE_EXPORT void lljit_materialization_result_replace_absolute_symbol_with_flags(
+    lljit_materialization_result_t *result,
+    const char *name,
+    uint64_t address,
+    uint32_t flags,
+    uint32_t target_flags);
 LLJIT_NATIVE_EXPORT void lljit_materialization_result_delegate_absolute_symbol(
     lljit_materialization_result_t *result,
     const char *name,
@@ -340,6 +461,56 @@ LLJIT_NATIVE_EXPORT void lljit_materialization_result_delegate_absolute_symbol_w
     uint64_t address,
     uint32_t flags,
     uint32_t target_flags);
+LLJIT_NATIVE_EXPORT lljit_materialization_responsibility_t *lljit_materialization_result_delegate_symbols(
+    lljit_materialization_result_t *result,
+    const char **symbols,
+    uint64_t symbol_count,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT void lljit_materialization_responsibility_destroy(
+    lljit_materialization_responsibility_t *responsibility);
+LLJIT_NATIVE_EXPORT int lljit_materialization_responsibility_is_closed(
+    lljit_materialization_responsibility_t *responsibility);
+LLJIT_NATIVE_EXPORT const char *lljit_materialization_responsibility_target_jitdylib_name(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_resource_tracker_t *lljit_materialization_responsibility_resource_tracker(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT uint64_t lljit_materialization_responsibility_resource_key(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_materialization_responsibility_notify_resolved_absolute_symbols(
+    lljit_materialization_responsibility_t *responsibility,
+    const char **symbols,
+    const uint64_t *addresses,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t symbol_count,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_materialization_responsibility_define_materializing_symbols(
+    lljit_materialization_responsibility_t *responsibility,
+    const char **symbols,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t symbol_count,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_materialization_responsibility_add_emitted_dependency(
+    lljit_materialization_responsibility_t *responsibility,
+    const char **symbols,
+    uint64_t symbol_count,
+    lljit_jitdylib_t *dependency_jitdylib,
+    const char **dependency_symbols,
+    uint64_t dependency_symbol_count,
+    int mangle,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_materialization_responsibility_notify_emitted(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT void lljit_materialization_responsibility_fail(
+    lljit_materialization_responsibility_t *responsibility);
+LLJIT_NATIVE_EXPORT void lljit_materialization_responsibility_fail_with_message(
+    lljit_materialization_responsibility_t *responsibility,
+    const char *message);
 LLJIT_NATIVE_EXPORT lljit_resource_tracker_t *lljit_materialization_result_resource_tracker(
     lljit_materialization_result_t *result,
     lljit_error_t **error);
@@ -396,6 +567,21 @@ LLJIT_NATIVE_EXPORT lljit_engine_t *lljit_engine_create_with_object_cache(
     const lljit_jit_target_machine_builder_t *jtmb,
     lljit_object_cache_get_callback_t get_callback,
     lljit_object_cache_notify_callback_t notify_callback,
+    lljit_notify_created_callback_t notify_created_callback,
+    void *user_data,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_engine_t *lljit_lazy_engine_create(
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb,
+    lljit_notify_created_callback_t notify_created_callback,
+    void *user_data,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_engine_t *lljit_lazy_engine_create_with_object_cache(
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb,
+    lljit_object_cache_get_callback_t get_callback,
+    lljit_object_cache_notify_callback_t notify_callback,
+    lljit_notify_created_callback_t notify_created_callback,
     void *user_data,
     lljit_error_t **error);
 LLJIT_NATIVE_EXPORT void lljit_engine_destroy(lljit_engine_t *engine);
@@ -467,6 +653,8 @@ LLJIT_NATIVE_EXPORT void lljit_object_layer_destroy(lljit_object_layer_t *layer)
 LLJIT_NATIVE_EXPORT const char *lljit_object_layer_kind(lljit_object_layer_t *layer);
 LLJIT_NATIVE_EXPORT int lljit_object_layer_is_closed(lljit_object_layer_t *layer);
 LLJIT_NATIVE_EXPORT int lljit_object_layer_is_jitlink(lljit_object_layer_t *layer);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_object_layer_plugin_capabilities(
+    lljit_object_layer_t *layer);
 LLJIT_NATIVE_EXPORT int lljit_object_linking_layer_set_override_object_flags_with_responsibility_flags(
     lljit_object_layer_t *layer,
     int enabled,
@@ -570,6 +758,28 @@ LLJIT_NATIVE_EXPORT lljit_definition_generator_t *lljit_jitdylib_add_dynamic_lib
     lljit_symbol_predicate_callback_t predicate,
     void *user_data,
     lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_definition_generator_t *lljit_jitdylib_add_callback_generator(
+    lljit_jitdylib_t *jitdylib,
+    lljit_definition_generator_callback_t callback,
+    void *user_data,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_definition_generator_t *lljit_jitdylib_add_reexports_generator(
+    lljit_jitdylib_t *jitdylib,
+    lljit_jitdylib_t *source_jitdylib,
+    int source_jitdylib_lookup_flags,
+    lljit_symbol_predicate_callback_t predicate,
+    void *user_data,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_definition_generator_t *lljit_jitdylib_add_static_library_generator_file(
+    lljit_jitdylib_t *jitdylib,
+    const char *path,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_definition_generator_t *lljit_jitdylib_add_static_library_generator(
+    lljit_jitdylib_t *jitdylib,
+    const char *archive_name,
+    const char *data,
+    uint64_t size,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT int lljit_definition_generator_remove(
     lljit_definition_generator_t *generator,
     lljit_error_t **error);
@@ -605,6 +815,10 @@ LLJIT_NATIVE_EXPORT void lljit_execution_session_destroy(lljit_execution_session
 LLJIT_NATIVE_EXPORT const char *lljit_execution_session_target_triple(lljit_execution_session_t *session);
 LLJIT_NATIVE_EXPORT uint64_t lljit_execution_session_page_size(lljit_execution_session_t *session);
 LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_execution_session_dump(lljit_execution_session_t *session);
+LLJIT_NATIVE_EXPORT lljit_jitdylib_t *lljit_execution_session_create_jitdylib(
+    lljit_execution_session_t *session,
+    const char *name,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT lljit_jitdylib_t *lljit_execution_session_create_bare_jitdylib(
     lljit_execution_session_t *session,
     const char *name,
@@ -629,6 +843,14 @@ LLJIT_NATIVE_EXPORT int lljit_execution_session_symbol_pool_empty(lljit_executio
 LLJIT_NATIVE_EXPORT void lljit_execution_session_report_error(
     lljit_execution_session_t *session,
     const char *message);
+LLJIT_NATIVE_EXPORT int lljit_execution_session_set_error_reporter(
+    lljit_execution_session_t *session,
+    lljit_error_reporter_callback_t callback,
+    void *user_data,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_execution_session_clear_error_reporter(
+    lljit_execution_session_t *session,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT lljit_resource_manager_t *lljit_execution_session_register_resource_manager(
     lljit_execution_session_t *session,
     lljit_resource_manager_remove_callback_t remove_callback,
@@ -922,6 +1144,19 @@ LLJIT_NATIVE_EXPORT int lljit_jitdylib_define_reexports_with_flags(
     int match_all_symbols,
     lljit_resource_tracker_t *tracker,
     lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_jitdylib_define_lazy_reexports_with_flags(
+    lljit_jitdylib_t *jitdylib,
+    lljit_jitdylib_t *source_jitdylib,
+    lljit_lazy_call_through_manager_t *call_through_manager,
+    lljit_indirect_stubs_manager_t *stubs_manager,
+    const char **alias_names,
+    const char **aliasee_names,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t alias_count,
+    int mangle,
+    lljit_resource_tracker_t *tracker,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_jitdylib_lookup(
     lljit_jitdylib_t *jitdylib,
     const char *symbol,
@@ -941,6 +1176,23 @@ LLJIT_NATIVE_EXPORT int lljit_engine_add_ir_to_jitdylib(
     const char *jitdylib_name,
     const char *module_name,
     const char *ir,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_lazy_engine_add_ir_to_jitdylib(
+    lljit_engine_t *engine,
+    const char *jitdylib_name,
+    const char *module_name,
+    const char *ir,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_lazy_jitdylib_add_thread_safe_module(
+    lljit_jitdylib_t *jitdylib,
+    lljit_thread_safe_module_t *module,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_lazy_engine_add_bitcode_to_jitdylib(
+    lljit_engine_t *engine,
+    const char *jitdylib_name,
+    const char *module_name,
+    const char *data,
+    uint64_t size,
     lljit_error_t **error);
 LLJIT_NATIVE_EXPORT int lljit_engine_add_bitcode_to_jitdylib(
     lljit_engine_t *engine,
@@ -1046,6 +1298,7 @@ LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_engine_lookup_flags_ex(
 LLJIT_NATIVE_EXPORT lljit_call_result_void_t lljit_call_void_0_catching(uint64_t function_address);
 LLJIT_NATIVE_EXPORT lljit_call_result_i32_t lljit_call_i32_0_catching(uint64_t function_address);
 LLJIT_NATIVE_EXPORT lljit_call_result_i64_t lljit_call_i64_0_catching(uint64_t function_address);
+LLJIT_NATIVE_EXPORT lljit_call_result_ptr_t lljit_call_ptr_0_catching(uint64_t function_address);
 LLJIT_NATIVE_EXPORT lljit_call_result_i64_t lljit_call_i64_i64_catching(
     uint64_t function_address,
     int64_t arg0);

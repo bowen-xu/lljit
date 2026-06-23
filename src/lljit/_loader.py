@@ -48,6 +48,7 @@ class EngineOptions(ctypes.Structure):
 
     _fields_ = [
         ("target_triple", ctypes.c_char_p),
+        ("data_layout", ctypes.c_char_p),
         ("cpu", ctypes.c_char_p),
         ("features", ctypes.c_char_p),
         ("opt_level", ctypes.c_int),
@@ -55,6 +56,13 @@ class EngineOptions(ctypes.Structure):
         ("expose_current_process_symbols", ctypes.c_int),
         ("num_compile_threads", ctypes.c_int),
         ("support_concurrent_compilation", ctypes.c_int),
+        ("platform_setup", ctypes.c_int),
+        ("compile_function_creator", ctypes.c_int),
+        ("pre_platform_eh_frame_registration_plugin", ctypes.c_int),
+        ("pre_platform_unwind_info_registration_plugin", ctypes.c_int),
+        ("process_symbols_jitdylib_setup", ctypes.c_int),
+        ("lazy_compile_failure_addr", ctypes.c_uint64),
+        ("lazy_partition_function", ctypes.c_int),
     ]
 
 
@@ -84,6 +92,17 @@ class CallResultI32(ctypes.Structure):
         ("ok", ctypes.c_int),
         ("uncaught_exception", ctypes.c_int),
         ("value", ctypes.c_int32),
+        ("error", ctypes.c_void_p),
+    ]
+
+
+class CallResultPtr(ctypes.Structure):
+    """Native safe-entry result for a pointer return value."""
+
+    _fields_ = [
+        ("ok", ctypes.c_int),
+        ("uncaught_exception", ctypes.c_int),
+        ("value", ctypes.c_uint64),
         ("error", ctypes.c_void_p),
     ]
 
@@ -265,6 +284,22 @@ ObjectCacheNotifyCallback = ctypes.CFUNCTYPE(
     ctypes.c_void_p,
 )
 
+NotifyCreatedCallback = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+)
+
+LazyCallThroughNotifyResolvedCallback = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_uint64,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+)
+
 AbsoluteMaterializationCallback = ctypes.CFUNCTYPE(
     ctypes.c_int,
     ctypes.c_char_p,
@@ -283,6 +318,23 @@ AbsoluteDiscardCallback = ctypes.CFUNCTYPE(
 
 DynamicLibrarySymbolPredicateCallback = ctypes.CFUNCTYPE(
     ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_void_p,
+)
+
+DefinitionGeneratorCallback = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.c_char_p),
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.c_uint64,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+)
+
+ErrorReporterCallback = ctypes.CFUNCTYPE(
+    None,
     ctypes.c_char_p,
     ctypes.c_void_p,
 )
@@ -344,11 +396,16 @@ def _load_native() -> ctypes.CDLL:
     lib = ctypes.CDLL(str(path))
     lib.lljit_native_abi_version.restype = ctypes.c_uint32
     lib.lljit_native_package_version.restype = ctypes.c_char_p
+    lib.lljit_native_build_type.restype = ctypes.c_char_p
+    lib.lljit_native_compiler_id.restype = ctypes.c_char_p
+    lib.lljit_native_compiler_version.restype = ctypes.c_char_p
+    lib.lljit_llvm_config_path.restype = ctypes.c_char_p
     lib.lljit_llvm_version.restype = ctypes.c_char_p
     lib.lljit_llvm_version_major.restype = ctypes.c_uint32
     lib.lljit_llvm_version_minor.restype = ctypes.c_uint32
     lib.lljit_llvm_version_patch.restype = ctypes.c_uint32
     lib.lljit_default_triple.restype = ctypes.c_char_p
+    lib.lljit_supported_targets.restype = StringResult
     lib.lljit_eh_test_throw_i64_address.restype = ctypes.c_uint64
     lib.lljit_eh_test_personality_address.restype = ctypes.c_uint64
     lib.lljit_eh_test_cxa_begin_catch_address.restype = ctypes.c_uint64
@@ -369,6 +426,80 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_transform_output_set_bytes.restype = None
     lib.lljit_transform_output_set_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.lljit_transform_output_set_error.restype = None
+    lib.lljit_local_indirect_stubs_manager_create.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_local_indirect_stubs_manager_create.restype = ctypes.c_void_p
+    lib.lljit_indirect_stubs_manager_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_indirect_stubs_manager_destroy.restype = None
+    lib.lljit_indirect_stubs_manager_is_closed.argtypes = [ctypes.c_void_p]
+    lib.lljit_indirect_stubs_manager_is_closed.restype = ctypes.c_int
+    lib.lljit_indirect_stubs_manager_create_stub.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_indirect_stubs_manager_create_stub.restype = ctypes.c_int
+    lib.lljit_indirect_stubs_manager_create_stubs.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_indirect_stubs_manager_create_stubs.restype = ctypes.c_int
+    lib.lljit_indirect_stubs_manager_find_stub.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    lib.lljit_indirect_stubs_manager_find_stub.restype = SymbolResult
+    lib.lljit_indirect_stubs_manager_find_pointer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+    ]
+    lib.lljit_indirect_stubs_manager_find_pointer.restype = SymbolResult
+    lib.lljit_indirect_stubs_manager_update_pointer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_indirect_stubs_manager_update_pointer.restype = ctypes.c_int
+    lib.lljit_local_lazy_call_through_manager_create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_local_lazy_call_through_manager_create.restype = ctypes.c_void_p
+    lib.lljit_lazy_call_through_manager_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_lazy_call_through_manager_destroy.restype = None
+    lib.lljit_lazy_call_through_manager_is_closed.argtypes = [ctypes.c_void_p]
+    lib.lljit_lazy_call_through_manager_is_closed.restype = ctypes.c_int
+    lib.lljit_lazy_call_through_manager_get_trampoline.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    lib.lljit_lazy_call_through_manager_get_trampoline.restype = U64Result
+    lib.lljit_lazy_call_through_manager_get_trampoline_with_notify.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        LazyCallThroughNotifyResolvedCallback,
+        ctypes.c_void_p,
+    ]
+    lib.lljit_lazy_call_through_manager_get_trampoline_with_notify.restype = U64Result
+    lib.lljit_lazy_call_through_manager_last_resolved_address.argtypes = [ctypes.c_void_p]
+    lib.lljit_lazy_call_through_manager_last_resolved_address.restype = ctypes.c_uint64
     lib.lljit_materialization_result_set_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.lljit_materialization_result_set_error.restype = None
     lib.lljit_materialization_result_set_absolute_symbol.argtypes = [
@@ -398,6 +529,20 @@ def _load_native() -> ctypes.CDLL:
         ctypes.c_uint64,
     ]
     lib.lljit_materialization_result_defer_symbols.restype = None
+    lib.lljit_materialization_result_replace_absolute_symbol.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+    ]
+    lib.lljit_materialization_result_replace_absolute_symbol.restype = None
+    lib.lljit_materialization_result_replace_absolute_symbol_with_flags.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.lljit_materialization_result_replace_absolute_symbol_with_flags.restype = None
     lib.lljit_materialization_result_delegate_absolute_symbol.argtypes = [
         ctypes.c_void_p,
         ctypes.c_char_p,
@@ -412,6 +557,74 @@ def _load_native() -> ctypes.CDLL:
         ctypes.c_uint32,
     ]
     lib.lljit_materialization_result_delegate_absolute_symbol_with_flags.restype = None
+    lib.lljit_materialization_result_delegate_symbols.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_result_delegate_symbols.restype = ctypes.c_void_p
+    lib.lljit_materialization_responsibility_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_materialization_responsibility_destroy.restype = None
+    lib.lljit_materialization_responsibility_is_closed.argtypes = [ctypes.c_void_p]
+    lib.lljit_materialization_responsibility_is_closed.restype = ctypes.c_int
+    lib.lljit_materialization_responsibility_target_jitdylib_name.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_target_jitdylib_name.restype = ctypes.c_char_p
+    lib.lljit_materialization_responsibility_resource_tracker.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_resource_tracker.restype = ctypes.c_void_p
+    lib.lljit_materialization_responsibility_resource_key.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_resource_key.restype = ctypes.c_uint64
+    lib.lljit_materialization_responsibility_notify_resolved_absolute_symbols.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_notify_resolved_absolute_symbols.restype = ctypes.c_int
+    lib.lljit_materialization_responsibility_define_materializing_symbols.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_define_materializing_symbols.restype = ctypes.c_int
+    lib.lljit_materialization_responsibility_add_emitted_dependency.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_add_emitted_dependency.restype = ctypes.c_int
+    lib.lljit_materialization_responsibility_notify_emitted.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_materialization_responsibility_notify_emitted.restype = ctypes.c_int
+    lib.lljit_materialization_responsibility_fail.argtypes = [ctypes.c_void_p]
+    lib.lljit_materialization_responsibility_fail.restype = None
+    lib.lljit_materialization_responsibility_fail_with_message.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+    ]
+    lib.lljit_materialization_responsibility_fail_with_message.restype = None
     lib.lljit_materialization_result_resource_tracker.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),
@@ -472,10 +685,29 @@ def _load_native() -> ctypes.CDLL:
         ctypes.c_void_p,
         ObjectCacheGetCallback,
         ObjectCacheNotifyCallback,
+        NotifyCreatedCallback,
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_engine_create_with_object_cache.restype = ctypes.c_void_p
+    lib.lljit_lazy_engine_create.argtypes = [
+        ctypes.POINTER(EngineOptions),
+        ctypes.c_void_p,
+        NotifyCreatedCallback,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_lazy_engine_create.restype = ctypes.c_void_p
+    lib.lljit_lazy_engine_create_with_object_cache.argtypes = [
+        ctypes.POINTER(EngineOptions),
+        ctypes.c_void_p,
+        ObjectCacheGetCallback,
+        ObjectCacheNotifyCallback,
+        NotifyCreatedCallback,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_lazy_engine_create_with_object_cache.restype = ctypes.c_void_p
     lib.lljit_engine_destroy.argtypes = [ctypes.c_void_p]
     lib.lljit_engine_destroy.restype = None
     lib.lljit_engine_target_triple.argtypes = [ctypes.c_void_p]
@@ -565,6 +797,8 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_object_layer_is_closed.restype = ctypes.c_int
     lib.lljit_object_layer_is_jitlink.argtypes = [ctypes.c_void_p]
     lib.lljit_object_layer_is_jitlink.restype = ctypes.c_int
+    lib.lljit_object_layer_plugin_capabilities.argtypes = [ctypes.c_void_p]
+    lib.lljit_object_layer_plugin_capabilities.restype = StringResult
     lib.lljit_object_linking_layer_set_override_object_flags_with_responsibility_flags.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int,
@@ -702,6 +936,36 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_jitdylib_add_dynamic_library_generator.restype = ctypes.c_void_p
+    lib.lljit_jitdylib_add_callback_generator.argtypes = [
+        ctypes.c_void_p,
+        DefinitionGeneratorCallback,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_jitdylib_add_callback_generator.restype = ctypes.c_void_p
+    lib.lljit_jitdylib_add_reexports_generator.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        DynamicLibrarySymbolPredicateCallback,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_jitdylib_add_reexports_generator.restype = ctypes.c_void_p
+    lib.lljit_jitdylib_add_static_library_generator_file.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_jitdylib_add_static_library_generator_file.restype = ctypes.c_void_p
+    lib.lljit_jitdylib_add_static_library_generator.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_jitdylib_add_static_library_generator.restype = ctypes.c_void_p
     lib.lljit_definition_generator_remove.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     lib.lljit_definition_generator_remove.restype = ctypes.c_int
     lib.lljit_definition_generator_is_closed.argtypes = [ctypes.c_void_p]
@@ -749,6 +1013,12 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_execution_session_page_size.restype = ctypes.c_uint64
     lib.lljit_execution_session_dump.argtypes = [ctypes.c_void_p]
     lib.lljit_execution_session_dump.restype = StringResult
+    lib.lljit_execution_session_create_jitdylib.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_execution_session_create_jitdylib.restype = ctypes.c_void_p
     lib.lljit_execution_session_create_bare_jitdylib.argtypes = [
         ctypes.c_void_p,
         ctypes.c_char_p,
@@ -780,6 +1050,18 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_execution_session_symbol_pool_empty.restype = ctypes.c_int
     lib.lljit_execution_session_report_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.lljit_execution_session_report_error.restype = None
+    lib.lljit_execution_session_set_error_reporter.argtypes = [
+        ctypes.c_void_p,
+        ErrorReporterCallback,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_execution_session_set_error_reporter.restype = ctypes.c_int
+    lib.lljit_execution_session_clear_error_reporter.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_execution_session_clear_error_reporter.restype = ctypes.c_int
     lib.lljit_execution_session_register_resource_manager.argtypes = [
         ctypes.c_void_p,
         ResourceManagerRemoveCallback,
@@ -1152,6 +1434,21 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_jitdylib_define_reexports_with_flags.restype = ctypes.c_int
+    lib.lljit_jitdylib_define_lazy_reexports_with_flags.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_uint64,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_jitdylib_define_lazy_reexports_with_flags.restype = ctypes.c_int
     lib.lljit_jitdylib_lookup.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
     lib.lljit_jitdylib_lookup.restype = U64Result
     lib.lljit_jitdylib_lookup_symbol.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
@@ -1171,6 +1468,29 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_engine_add_ir_to_jitdylib.restype = ctypes.c_int
+    lib.lljit_lazy_engine_add_ir_to_jitdylib.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_lazy_engine_add_ir_to_jitdylib.restype = ctypes.c_int
+    lib.lljit_lazy_jitdylib_add_thread_safe_module.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_lazy_jitdylib_add_thread_safe_module.restype = ctypes.c_int
+    lib.lljit_lazy_engine_add_bitcode_to_jitdylib.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_lazy_engine_add_bitcode_to_jitdylib.restype = ctypes.c_int
     lib.lljit_engine_add_bitcode_to_jitdylib.argtypes = [
         ctypes.c_void_p,
         ctypes.c_char_p,
@@ -1304,6 +1624,8 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_call_i32_0_catching.restype = CallResultI32
     lib.lljit_call_i64_0_catching.argtypes = [ctypes.c_uint64]
     lib.lljit_call_i64_0_catching.restype = CallResultI64
+    lib.lljit_call_ptr_0_catching.argtypes = [ctypes.c_uint64]
+    lib.lljit_call_ptr_0_catching.restype = CallResultPtr
     lib.lljit_call_i64_i64_catching.argtypes = [ctypes.c_uint64, ctypes.c_int64]
     lib.lljit_call_i64_i64_catching.restype = CallResultI64
     lib.lljit_call_i64_i64_i64_catching.argtypes = [

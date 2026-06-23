@@ -21,6 +21,7 @@
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/EHFrameRegistrationPlugin.h"
 #include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
+#include "llvm/ExecutionEngine/Orc/IndirectionUtils.h"
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/ExecutionEngine/Orc/Layer.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
@@ -35,6 +36,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IRReader/IRReader.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Error.h"
@@ -47,6 +49,22 @@
 
 #ifndef LLJIT_NATIVE_VERSION
 #define LLJIT_NATIVE_VERSION "0.0.0"
+#endif
+
+#ifndef LLJIT_NATIVE_BUILD_TYPE
+#define LLJIT_NATIVE_BUILD_TYPE "unknown"
+#endif
+
+#ifndef LLJIT_NATIVE_COMPILER_ID
+#define LLJIT_NATIVE_COMPILER_ID "unknown"
+#endif
+
+#ifndef LLJIT_NATIVE_COMPILER_VERSION
+#define LLJIT_NATIVE_COMPILER_VERSION "unknown"
+#endif
+
+#ifndef LLJIT_NATIVE_LLVM_CONFIG_PATH
+#define LLJIT_NATIVE_LLVM_CONFIG_PATH ""
 #endif
 
 struct lljit_error
@@ -90,6 +108,7 @@ struct lljit_materialization_result
 
     lljit_engine *engine = nullptr;
     bool mangle = true;
+    llvm::orc::MaterializationResponsibility *responsibility = nullptr;
     llvm::orc::ResourceTrackerSP resource_tracker;
     std::string unit_name;
     std::string target_jitdylib_name;
@@ -99,9 +118,32 @@ struct lljit_materialization_result
     std::vector<NamedSymbolFlags> materializing_symbols;
     std::vector<EmittedDependency> emitted_dependencies;
     std::vector<std::string> deferred_symbols;
+    std::vector<AbsoluteSymbol> replacement_symbols;
+    std::vector<llvm::orc::SymbolStringPtr> delegated_responsibility_symbols;
     std::vector<AbsoluteSymbol> delegated_symbols;
     std::vector<AbsoluteSymbol> symbols;
     std::string error_message;
+};
+
+struct lljit_materialization_responsibility
+{
+    struct EmittedDependency
+    {
+        std::vector<std::string> symbols;
+        llvm::orc::JITDylib *dependency_jd = nullptr;
+        std::vector<std::string> dependency_symbols;
+        bool mangle = true;
+    };
+
+    lljit_engine *engine = nullptr;
+    std::unique_ptr<llvm::orc::MaterializationResponsibility> responsibility;
+    std::vector<EmittedDependency> emitted_dependencies;
+    std::string target_jitdylib_name;
+    bool mangle = true;
+    bool resolved = false;
+    bool emitted = false;
+    bool failed = false;
+    bool closed = false;
 };
 
 struct lljit_engine
@@ -109,6 +151,7 @@ struct lljit_engine
     std::unique_ptr<llvm::orc::LLJIT> jit;
     std::unique_ptr<llvm::ObjectCache> object_cache;
     bool jitlink_enabled = false;
+    bool lazy_jit = false;
     std::string target_triple;
     std::string data_layout;
     std::string main_jitdylib_name;
@@ -166,6 +209,8 @@ struct lljit_execution_session
     lljit_engine_t *engine = nullptr;
     llvm::orc::ExecutionSession *session = nullptr;
     std::string target_triple_cache;
+    lljit_error_reporter_callback_t error_reporter = nullptr;
+    void *error_reporter_user_data = nullptr;
     bool closed = false;
 };
 
@@ -183,6 +228,21 @@ struct lljit_jit_target_machine_builder
         : builder(std::move(value))
     {
     }
+};
+
+struct lljit_indirect_stubs_manager
+{
+    std::unique_ptr<llvm::orc::IndirectStubsManager> manager;
+    std::string target_triple;
+    bool closed = false;
+};
+
+struct lljit_lazy_call_through_manager
+{
+    lljit_engine_t *engine = nullptr;
+    std::unique_ptr<llvm::orc::LazyCallThroughManager> manager;
+    std::atomic<uint64_t> last_resolved_address{0};
+    bool closed = false;
 };
 
 struct lljit_mangle_and_interner
@@ -920,21 +980,99 @@ struct CreatedJIT
     std::unique_ptr<llvm::ObjectCache> object_cache;
 };
 
+template <typename BuilderT>
+llvm::Error configure_jit_builder(
+    BuilderT &builder,
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb,
+    llvm::ObjectCache *object_cache_ptr,
+    lljit_notify_created_callback_t notify_created_callback,
+    void *notify_user_data);
+
 llvm::Expected<CreatedJIT> create_jit(
     const lljit_engine_options_t *options,
     const lljit_jit_target_machine_builder_t *jtmb = nullptr,
     lljit_object_cache_get_callback_t object_cache_get_callback = nullptr,
     lljit_object_cache_notify_callback_t object_cache_notify_callback = nullptr,
+    lljit_notify_created_callback_t notify_created_callback = nullptr,
     void *object_cache_user_data = nullptr)
 {
     llvm::orc::LLJITBuilder builder;
     std::unique_ptr<llvm::ObjectCache> object_cache;
-    if (options && options->expose_current_process_symbols)
-        builder.setLinkProcessSymbolsByDefault(true);
+    if (object_cache_get_callback || object_cache_notify_callback)
+    {
+        object_cache = std::make_unique<CallbackObjectCache>(
+            object_cache_get_callback,
+            object_cache_notify_callback,
+            object_cache_user_data);
+    }
+    llvm::ObjectCache *object_cache_ptr = object_cache.get();
+    if (auto error = configure_jit_builder(
+            builder,
+            options,
+            jtmb,
+            object_cache_ptr,
+            notify_created_callback,
+            object_cache_user_data))
+        return std::move(error);
+
+    auto expected_jit = builder.create();
+    if (!expected_jit)
+        return expected_jit.takeError();
+    return CreatedJIT{std::move(*expected_jit), std::move(object_cache)};
+}
+
+template <typename BuilderT>
+llvm::Error configure_jit_builder(
+    BuilderT &builder,
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb,
+    llvm::ObjectCache *object_cache_ptr,
+    lljit_notify_created_callback_t notify_created_callback,
+    void *notify_user_data)
+{
+    if (options && has_text(options->data_layout))
+        builder.setDataLayout(llvm::DataLayout(options->data_layout));
+    if (options && options->expose_current_process_symbols >= 0)
+        builder.setLinkProcessSymbolsByDefault(options->expose_current_process_symbols != 0);
+    if (options && options->process_symbols_jitdylib_setup == 0)
+    {
+        builder.setProcessSymbolsJITDylibSetup(
+            [](llvm::orc::LLJIT &) -> llvm::Expected<llvm::orc::JITDylibSP> {
+                return llvm::orc::JITDylibSP();
+            });
+    }
     if (options && options->num_compile_threads >= 0)
         builder.setNumCompileThreads(static_cast<unsigned>(options->num_compile_threads));
     if (options && options->support_concurrent_compilation >= 0)
         builder.setSupportConcurrentCompilation(options->support_concurrent_compilation != 0);
+    if (options && options->platform_setup == 0)
+        builder.setPlatformSetUp(llvm::orc::setUpInactivePlatform);
+    else if (options && options->platform_setup == 1)
+        builder.setPlatformSetUp(llvm::orc::setUpGenericLLVMIRPlatform);
+
+    if (notify_created_callback)
+    {
+        builder.setNotifyCreatedCallback(
+            [notify_created_callback, notify_user_data](llvm::orc::LLJIT &jit) -> llvm::Error {
+                lljit_transform_output output;
+                std::string target_triple = jit.getTargetTriple().str();
+                std::string data_layout = jit.getDataLayout().getStringRepresentation();
+                std::string main_jitdylib_name = jit.getMainJITDylib().getName();
+                int ok = notify_created_callback(
+                    target_triple.c_str(),
+                    data_layout.c_str(),
+                    main_jitdylib_name.c_str(),
+                    &output,
+                    notify_user_data);
+                if (ok)
+                    return llvm::Error::success();
+                std::string message = output.error_message.empty()
+                                          ? "LLJIT notify-created callback failed"
+                                          : output.error_message;
+                return llvm::make_error<llvm::StringError>(std::move(message), llvm::inconvertibleErrorCode());
+            });
+    }
 
     if (options && options->use_jitlink > 0)
     {
@@ -945,13 +1083,57 @@ llvm::Expected<CreatedJIT> create_jit(
             });
     }
 
-    if (object_cache_get_callback || object_cache_notify_callback)
+    if (options && (options->pre_platform_eh_frame_registration_plugin ||
+                    options->pre_platform_unwind_info_registration_plugin))
     {
-        object_cache = std::make_unique<CallbackObjectCache>(
-            object_cache_get_callback,
-            object_cache_notify_callback,
-            object_cache_user_data);
-        auto *object_cache_ptr = object_cache.get();
+        const bool add_eh_frame_plugin = options->pre_platform_eh_frame_registration_plugin != 0;
+        const bool add_unwind_info_plugin = options->pre_platform_unwind_info_registration_plugin != 0;
+        builder.setPrePlatformSetup(
+            [add_eh_frame_plugin, add_unwind_info_plugin](llvm::orc::LLJIT &jit) -> llvm::Error {
+                auto *object_linking_layer = llvm::dyn_cast<llvm::orc::ObjectLinkingLayer>(&jit.getObjLinkingLayer());
+                if (!object_linking_layer)
+                    return llvm::make_error<llvm::StringError>(
+                        "pre-platform object-linking plugins require ObjectLinkingLayer",
+                        llvm::inconvertibleErrorCode());
+
+                if (add_eh_frame_plugin)
+                {
+                    auto expected_plugin = llvm::orc::EHFrameRegistrationPlugin::Create(
+                        object_linking_layer->getExecutionSession());
+                    if (!expected_plugin)
+                        return expected_plugin.takeError();
+                    object_linking_layer->addPlugin(std::move(*expected_plugin));
+                }
+
+                if (add_unwind_info_plugin)
+                {
+                    auto expected_plugin = llvm::orc::UnwindInfoRegistrationPlugin::Create(
+                        object_linking_layer->getExecutionSession());
+                    if (!expected_plugin)
+                        return expected_plugin.takeError();
+                    object_linking_layer->addPlugin(std::move(*expected_plugin));
+                }
+
+                return llvm::Error::success();
+            });
+    }
+
+    if (options && options->compile_function_creator == 0)
+    {
+        builder.setCompileFunctionCreator(
+            [object_cache_ptr](llvm::orc::JITTargetMachineBuilder builder)
+                -> llvm::Expected<std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>> {
+                auto target_machine = builder.createTargetMachine();
+                if (!target_machine)
+                    return target_machine.takeError();
+                return std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>(
+                    std::make_unique<llvm::orc::TMOwningSimpleCompiler>(
+                        std::move(*target_machine),
+                        object_cache_ptr));
+            });
+    }
+    else if ((options && options->compile_function_creator == 1) || object_cache_ptr)
+    {
         builder.setCompileFunctionCreator(
             [object_cache_ptr](llvm::orc::JITTargetMachineBuilder builder)
                 -> llvm::Expected<std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>> {
@@ -983,19 +1165,71 @@ llvm::Expected<CreatedJIT> create_jit(
             jtmb.setCodeGenOptLevel(codegen_opt_level(options->opt_level));
         builder.setJITTargetMachineBuilder(std::move(jtmb));
     }
+    return llvm::Error::success();
+}
+
+llvm::Expected<CreatedJIT> create_lazy_jit(
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb = nullptr,
+    lljit_notify_created_callback_t notify_created_callback = nullptr,
+    void *notify_user_data = nullptr,
+    lljit_object_cache_get_callback_t object_cache_get_callback = nullptr,
+    lljit_object_cache_notify_callback_t object_cache_notify_callback = nullptr,
+    void *object_cache_user_data = nullptr)
+{
+    llvm::orc::LLLazyJITBuilder builder;
+    std::unique_ptr<llvm::ObjectCache> object_cache;
+    if (object_cache_get_callback || object_cache_notify_callback)
+    {
+        object_cache = std::make_unique<CallbackObjectCache>(
+            object_cache_get_callback,
+            object_cache_notify_callback,
+            object_cache_user_data);
+    }
+    llvm::ObjectCache *object_cache_ptr = object_cache.get();
+    if (options && options->lazy_compile_failure_addr != 0)
+        builder.setLazyCompileFailureAddr(llvm::orc::ExecutorAddr(options->lazy_compile_failure_addr));
+    if (auto error = configure_jit_builder(
+            builder,
+            options,
+            jtmb,
+            object_cache_ptr,
+            notify_created_callback,
+            notify_user_data))
+        return std::move(error);
 
     auto expected_jit = builder.create();
     if (!expected_jit)
         return expected_jit.takeError();
+
+    if (options)
+    {
+        switch (options->lazy_partition_function)
+        {
+        case LLJIT_LAZY_PARTITION_FUNCTION_DEFAULT:
+            break;
+        case LLJIT_LAZY_PARTITION_FUNCTION_COMPILE_REQUESTED:
+            (*expected_jit)->setPartitionFunction(llvm::orc::IRPartitionLayer::compileRequested);
+            break;
+        case LLJIT_LAZY_PARTITION_FUNCTION_COMPILE_WHOLE_MODULE:
+            (*expected_jit)->setPartitionFunction(llvm::orc::IRPartitionLayer::compileWholeModule);
+            break;
+        default:
+            return llvm::make_error<llvm::StringError>(
+                "invalid lazy partition function",
+                llvm::inconvertibleErrorCode());
+        }
+    }
     return CreatedJIT{std::move(*expected_jit), std::move(object_cache)};
 }
 
-lljit_engine_t *wrap_jit(CreatedJIT created, bool jitlink_enabled)
+lljit_engine_t *wrap_jit(CreatedJIT created, bool jitlink_enabled, bool lazy_jit = false)
 {
     auto *engine = new lljit_engine;
     engine->jit = std::move(created.jit);
     engine->object_cache = std::move(created.object_cache);
     engine->jitlink_enabled = jitlink_enabled;
+    engine->lazy_jit = lazy_jit;
     engine->target_triple = engine->jit->getTargetTriple().str();
     engine->data_layout = engine->jit->getDataLayout().getStringRepresentation();
     engine->main_jitdylib_name = engine->jit->getMainJITDylib().getName();
@@ -1066,6 +1300,30 @@ llvm::orc::JITTargetMachineBuilder *require_jtmb(
         return nullptr;
     }
     return &jtmb->builder;
+}
+
+llvm::orc::IndirectStubsManager *require_indirect_stubs_manager(
+    lljit_indirect_stubs_manager_t *manager,
+    lljit_error_t **error)
+{
+    if (!manager || manager->closed || !manager->manager)
+    {
+        set_error(error, "IndirectStubsManager handle is null or closed");
+        return nullptr;
+    }
+    return manager->manager.get();
+}
+
+llvm::orc::LazyCallThroughManager *require_lazy_call_through_manager(
+    lljit_lazy_call_through_manager_t *manager,
+    lljit_error_t **error)
+{
+    if (!manager || manager->closed || !manager->manager || !manager->engine || !manager->engine->jit)
+    {
+        set_error(error, "LazyCallThroughManager handle is null, closed, or detached from its engine");
+        return nullptr;
+    }
+    return manager->manager.get();
 }
 
 llvm::orc::MangleAndInterner *require_mangler(lljit_mangle_and_interner_t *mangler, lljit_error_t **error)
@@ -1429,6 +1687,34 @@ int add_thread_safe_module(
     return 1;
 }
 
+int add_lazy_thread_safe_module(
+    lljit_engine_t *engine,
+    const char *jitdylib_name,
+    llvm::Expected<llvm::orc::ThreadSafeModule> expected_module,
+    lljit_error_t **error)
+{
+    auto *jd = find_jitdylib(engine, jitdylib_name, error);
+    if (!jd)
+        return 0;
+    if (!expected_module)
+    {
+        set_error(error, expected_module.takeError());
+        return 0;
+    }
+    if (!engine || !engine->lazy_jit)
+    {
+        set_error(error, "engine is not an LLLazyJIT instance");
+        return 0;
+    }
+    auto *lazy_jit = static_cast<llvm::orc::LLLazyJIT *>(engine->jit.get());
+    if (auto add_error = lazy_jit->addLazyIRModule(*jd, std::move(*expected_module)))
+    {
+        set_error(error, std::move(add_error));
+        return 0;
+    }
+    return 1;
+}
+
 int add_owned_thread_safe_module(
     lljit_jitdylib_t *jitdylib,
     lljit_thread_safe_module_t *module,
@@ -1450,6 +1736,35 @@ int add_owned_thread_safe_module(
     apply_engine_layout(jitdylib->engine, module->module);
     llvm::Error add_error = jitdylib->engine->jit->addIRModule(rt, std::move(module->module));
     if (add_error)
+    {
+        set_error(error, std::move(add_error));
+        return 0;
+    }
+    module->consumed = true;
+    return 1;
+}
+
+int add_owned_lazy_thread_safe_module(
+    lljit_jitdylib_t *jitdylib,
+    lljit_thread_safe_module_t *module,
+    lljit_error_t **error)
+{
+    auto *jd = require_jitdylib(jitdylib, error);
+    if (!jd)
+        return 0;
+    if (!module || module->consumed || !module->module)
+    {
+        set_error(error, "ThreadSafeModule is null or already consumed");
+        return 0;
+    }
+    if (!jitdylib->engine || !jitdylib->engine->lazy_jit)
+    {
+        set_error(error, "engine is not an LLLazyJIT instance");
+        return 0;
+    }
+    auto *lazy_jit = static_cast<llvm::orc::LLLazyJIT *>(jitdylib->engine->jit.get());
+    apply_engine_layout(jitdylib->engine, module->module);
+    if (auto add_error = lazy_jit->addLazyIRModule(*jd, std::move(module->module)))
     {
         set_error(error, std::move(add_error));
         return 0;
@@ -1595,6 +1910,80 @@ llvm::orc::DynamicLibrarySearchGenerator::SymbolPredicate make_symbol_predicate(
         return predicate(name.c_str(), user_data) != 0;
     };
 }
+
+int symbol_lookup_flags_to_c(llvm::orc::SymbolLookupFlags flags)
+{
+    return flags == llvm::orc::SymbolLookupFlags::WeaklyReferencedSymbol ? 1 : 0;
+}
+
+int jitdylib_lookup_flags_to_c(llvm::orc::JITDylibLookupFlags flags)
+{
+    return flags == llvm::orc::JITDylibLookupFlags::MatchAllSymbols ? 1 : 0;
+}
+
+int lookup_kind_to_c(llvm::orc::LookupKind kind)
+{
+    return kind == llvm::orc::LookupKind::DLSym ? 1 : 0;
+}
+
+class CallbackDefinitionGenerator final : public llvm::orc::DefinitionGenerator
+{
+public:
+    CallbackDefinitionGenerator(lljit_definition_generator_callback_t callback, void *user_data)
+        : callback(callback), user_data(user_data)
+    {
+    }
+
+    llvm::Error tryToGenerate(
+        llvm::orc::LookupState &lookup_state,
+        llvm::orc::LookupKind lookup_kind,
+        llvm::orc::JITDylib &jitdylib,
+        llvm::orc::JITDylibLookupFlags jitdylib_lookup_flags,
+        const llvm::orc::SymbolLookupSet &lookup_set) override
+    {
+        (void)lookup_state;
+        (void)jitdylib;
+        if (!callback)
+            return llvm::make_error<llvm::StringError>(
+                "Python DefinitionGenerator callback is null",
+                llvm::inconvertibleErrorCode());
+
+        std::vector<std::string> symbol_names;
+        std::vector<const char *> symbol_name_ptrs;
+        std::vector<uint8_t> symbol_flags;
+        symbol_names.reserve(lookup_set.size());
+        symbol_name_ptrs.reserve(lookup_set.size());
+        symbol_flags.reserve(lookup_set.size());
+
+        for (const auto &[symbol_name, lookup_flags] : lookup_set)
+        {
+            symbol_names.push_back((*symbol_name).str());
+            symbol_flags.push_back(static_cast<uint8_t>(symbol_lookup_flags_to_c(lookup_flags)));
+        }
+        for (const auto &symbol_name : symbol_names)
+            symbol_name_ptrs.push_back(symbol_name.c_str());
+
+        lljit_transform_output_t output;
+        int ok = callback(
+            symbol_name_ptrs.data(),
+            symbol_flags.data(),
+            static_cast<uint64_t>(symbol_name_ptrs.size()),
+            lookup_kind_to_c(lookup_kind),
+            jitdylib_lookup_flags_to_c(jitdylib_lookup_flags),
+            &output,
+            user_data);
+        if (ok)
+            return llvm::Error::success();
+        std::string message = output.error_message.empty()
+                                  ? "Python DefinitionGenerator callback failed"
+                                  : output.error_message;
+        return llvm::make_error<llvm::StringError>(std::move(message), llvm::inconvertibleErrorCode());
+    }
+
+private:
+    lljit_definition_generator_callback_t callback = nullptr;
+    void *user_data = nullptr;
+};
 
 llvm::Expected<llvm::orc::SymbolAliasMap> make_symbol_alias_map(
     lljit_engine_t *engine,
@@ -1810,6 +2199,7 @@ private:
         lljit_materialization_result result;
         result.engine = engine;
         result.mangle = mangle;
+        result.responsibility = responsibility.get();
         result.resource_tracker = responsibility->getResourceTracker();
         result.unit_name = unit_name;
         result.target_jitdylib_name = responsibility->getTargetJITDylib().getName();
@@ -1904,6 +2294,77 @@ private:
                     [&](const llvm::orc::SymbolStringPtr &symbol_name)
                     {
                         return deferred_symbol_names.count(symbol_name) != 0;
+                    }),
+                active_symbols.end());
+        }
+
+        if (!result.replacement_symbols.empty())
+        {
+            llvm::orc::SymbolNameSet active_symbol_names;
+            for (const auto &symbol_name : active_symbols)
+                active_symbol_names.insert(symbol_name);
+
+            llvm::orc::SymbolNameSet replacement_symbol_names;
+            llvm::orc::SymbolMap replacement_symbols;
+            for (const auto &symbol : result.replacement_symbols)
+            {
+                if (!has_text(symbol.name.c_str()))
+                {
+                    fail(std::move(responsibility), "replacement symbol name is empty");
+                    return;
+                }
+                auto symbol_name = intern_symbol_name(engine, symbol.name.c_str(), mangle ? 1 : 0);
+                auto symbol_info = responsibility->getSymbols().find(symbol_name);
+                if (symbol_info == responsibility->getSymbols().end())
+                {
+                    fail(std::move(responsibility), "replacement symbol is not covered: " + symbol.name);
+                    return;
+                }
+                if (!active_symbol_names.count(symbol_name))
+                {
+                    fail(std::move(responsibility), "replacement symbol is no longer active: " + symbol.name);
+                    return;
+                }
+                if (replacement_symbol_names.count(symbol_name))
+                {
+                    fail(std::move(responsibility), "replacement symbol is duplicated: " + symbol.name);
+                    return;
+                }
+                replacement_symbol_names.insert(symbol_name);
+                replacement_symbols[symbol_name] = llvm::orc::ExecutorSymbolDef(
+                    llvm::orc::ExecutorAddr(symbol.address),
+                    symbol.has_flags ? symbol.flags : symbol_info->second);
+            }
+
+            if (auto replace_error = responsibility->replace(llvm::orc::absoluteSymbols(std::move(replacement_symbols))))
+            {
+                fail(std::move(responsibility), std::move(replace_error));
+                return;
+            }
+
+            active_symbols.erase(
+                std::remove_if(
+                    active_symbols.begin(),
+                    active_symbols.end(),
+                    [&](const llvm::orc::SymbolStringPtr &symbol_name)
+                    {
+                        return replacement_symbol_names.count(symbol_name) != 0;
+                    }),
+                active_symbols.end());
+        }
+
+        if (!result.delegated_responsibility_symbols.empty())
+        {
+            active_symbols.erase(
+                std::remove_if(
+                    active_symbols.begin(),
+                    active_symbols.end(),
+                    [&](const llvm::orc::SymbolStringPtr &symbol_name)
+                    {
+                        return std::find(
+                                   result.delegated_responsibility_symbols.begin(),
+                                   result.delegated_responsibility_symbols.end(),
+                                   symbol_name) != result.delegated_responsibility_symbols.end();
                     }),
                 active_symbols.end());
         }
@@ -2472,12 +2933,32 @@ extern "C" {
 
 uint32_t lljit_native_abi_version(void)
 {
-    return 1;
+    return 8;
 }
 
 const char *lljit_native_package_version(void)
 {
     return LLJIT_NATIVE_VERSION;
+}
+
+const char *lljit_native_build_type(void)
+{
+    return LLJIT_NATIVE_BUILD_TYPE;
+}
+
+const char *lljit_native_compiler_id(void)
+{
+    return LLJIT_NATIVE_COMPILER_ID;
+}
+
+const char *lljit_native_compiler_version(void)
+{
+    return LLJIT_NATIVE_COMPILER_VERSION;
+}
+
+const char *lljit_llvm_config_path(void)
+{
+    return LLJIT_NATIVE_LLVM_CONFIG_PATH;
 }
 
 const char *lljit_llvm_version(void)
@@ -2504,6 +2985,28 @@ const char *lljit_default_triple(void)
 {
     static const std::string triple = llvm::sys::getDefaultTargetTriple();
     return triple.c_str();
+}
+
+lljit_result_string_t lljit_supported_targets(void)
+{
+    llvm::InitializeAllTargetInfos();
+    llvm::InitializeAllTargets();
+    std::vector<std::string> names;
+    for (const llvm::Target &target : llvm::TargetRegistry::targets())
+        names.emplace_back(target.getName());
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+
+    std::ostringstream out;
+    out << '[';
+    for (size_t index = 0; index < names.size(); ++index)
+    {
+        if (index)
+            out << ',';
+        append_json_string(out, names[index]);
+    }
+    out << ']';
+    return {1, copy_c_string(out.str()), nullptr};
 }
 
 uint64_t lljit_eh_test_throw_i64_address(void)
@@ -2590,6 +3093,284 @@ void lljit_transform_output_set_error(
     output->error_message = has_text(message) ? message : "object transform callback failed";
 }
 
+lljit_indirect_stubs_manager_t *lljit_local_indirect_stubs_manager_create(
+    const char *target_triple,
+    lljit_error_t **error)
+{
+    std::string triple = has_text(target_triple) ? target_triple : llvm::sys::getDefaultTargetTriple();
+    auto builder = llvm::orc::createLocalIndirectStubsManagerBuilder(llvm::Triple(triple));
+    if (!builder)
+    {
+        set_error(error, "local indirect stubs manager is not supported for target triple: " + triple);
+        return nullptr;
+    }
+
+    auto manager = builder();
+    if (!manager)
+    {
+        set_error(error, "failed to create local indirect stubs manager for target triple: " + triple);
+        return nullptr;
+    }
+
+    auto *handle = new lljit_indirect_stubs_manager;
+    handle->manager = std::move(manager);
+    handle->target_triple = std::move(triple);
+    return handle;
+}
+
+void lljit_indirect_stubs_manager_destroy(lljit_indirect_stubs_manager_t *manager)
+{
+    if (!manager)
+        return;
+    manager->closed = true;
+    manager->manager.reset();
+    delete manager;
+}
+
+int lljit_indirect_stubs_manager_is_closed(lljit_indirect_stubs_manager_t *manager)
+{
+    return (!manager || manager->closed || !manager->manager) ? 1 : 0;
+}
+
+int lljit_indirect_stubs_manager_create_stub(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name,
+    uint64_t address,
+    uint32_t flags,
+    uint32_t target_flags,
+    lljit_error_t **error)
+{
+    auto *native_manager = require_indirect_stubs_manager(manager, error);
+    if (!native_manager)
+        return 0;
+    if (!has_text(name))
+    {
+        set_error(error, "stub name is null or empty");
+        return 0;
+    }
+
+    if (auto stub_error = native_manager->createStub(
+            name,
+            llvm::orc::ExecutorAddr(address),
+            make_symbol_flags_from_raw(flags, target_flags)))
+    {
+        set_error(error, std::move(stub_error));
+        return 0;
+    }
+    return 1;
+}
+
+int lljit_indirect_stubs_manager_create_stubs(
+    lljit_indirect_stubs_manager_t *manager,
+    const char **names,
+    const uint64_t *addresses,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t stub_count,
+    lljit_error_t **error)
+{
+    auto *native_manager = require_indirect_stubs_manager(manager, error);
+    if (!native_manager)
+        return 0;
+    if (!names || !addresses || !flags || !target_flags || stub_count == 0)
+    {
+        set_error(error, "stub arrays are empty or incomplete");
+        return 0;
+    }
+
+    llvm::orc::IndirectStubsManager::StubInitsMap stubs;
+    for (uint64_t index = 0; index < stub_count; ++index)
+    {
+        if (!has_text(names[index]))
+        {
+            set_error(error, "stub name is null or empty");
+            return 0;
+        }
+        stubs[names[index]] = {
+            llvm::orc::ExecutorAddr(addresses[index]),
+            make_symbol_flags_from_raw(flags[index], target_flags[index]),
+        };
+    }
+
+    if (auto stub_error = native_manager->createStubs(stubs))
+    {
+        set_error(error, std::move(stub_error));
+        return 0;
+    }
+    return 1;
+}
+
+lljit_result_symbol_t lljit_indirect_stubs_manager_find_stub(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name,
+    int exported_stubs_only)
+{
+    auto *native_manager = require_indirect_stubs_manager(manager, nullptr);
+    if (!native_manager)
+        return {0, 0, 0, 0, new lljit_error{"IndirectStubsManager handle is null or closed"}};
+    if (!has_text(name))
+        return {0, 0, 0, 0, new lljit_error{"stub name is null or empty"}};
+
+    auto symbol = native_manager->findStub(name, exported_stubs_only != 0);
+    if (symbol.getAddress().getValue() == 0)
+        return {0, 0, 0, 0, new lljit_error{"indirect stub not found: " + std::string(name)}};
+    return symbol_result_from_def(symbol);
+}
+
+lljit_result_symbol_t lljit_indirect_stubs_manager_find_pointer(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name)
+{
+    auto *native_manager = require_indirect_stubs_manager(manager, nullptr);
+    if (!native_manager)
+        return {0, 0, 0, 0, new lljit_error{"IndirectStubsManager handle is null or closed"}};
+    if (!has_text(name))
+        return {0, 0, 0, 0, new lljit_error{"stub name is null or empty"}};
+
+    auto symbol = native_manager->findPointer(name);
+    if (symbol.getAddress().getValue() == 0)
+        return {0, 0, 0, 0, new lljit_error{"indirect stub pointer not found: " + std::string(name)}};
+    return symbol_result_from_def(symbol);
+}
+
+int lljit_indirect_stubs_manager_update_pointer(
+    lljit_indirect_stubs_manager_t *manager,
+    const char *name,
+    uint64_t address,
+    lljit_error_t **error)
+{
+    auto *native_manager = require_indirect_stubs_manager(manager, error);
+    if (!native_manager)
+        return 0;
+    if (!has_text(name))
+    {
+        set_error(error, "stub name is null or empty");
+        return 0;
+    }
+
+    if (native_manager->findPointer(name).getAddress().getValue() == 0)
+    {
+        set_error(error, "indirect stub pointer not found: " + std::string(name));
+        return 0;
+    }
+    if (auto pointer_error = native_manager->updatePointer(name, llvm::orc::ExecutorAddr(address)))
+    {
+        set_error(error, std::move(pointer_error));
+        return 0;
+    }
+    return 1;
+}
+
+lljit_lazy_call_through_manager_t *lljit_local_lazy_call_through_manager_create(
+    lljit_engine_t *engine,
+    uint64_t error_handler_address,
+    lljit_error_t **error)
+{
+    if (!engine || !engine->jit)
+    {
+        set_error(error, "lljit engine is null or closed");
+        return nullptr;
+    }
+
+    auto expected_manager = llvm::orc::createLocalLazyCallThroughManager(
+        engine->jit->getTargetTriple(),
+        engine->jit->getExecutionSession(),
+        llvm::orc::ExecutorAddr(error_handler_address));
+    if (!expected_manager)
+    {
+        set_error(error, expected_manager.takeError());
+        return nullptr;
+    }
+
+    auto *handle = new lljit_lazy_call_through_manager;
+    handle->engine = engine;
+    handle->manager = std::move(*expected_manager);
+    return handle;
+}
+
+void lljit_lazy_call_through_manager_destroy(lljit_lazy_call_through_manager_t *manager)
+{
+    if (!manager)
+        return;
+    manager->closed = true;
+    manager->manager.reset();
+    delete manager;
+}
+
+int lljit_lazy_call_through_manager_is_closed(lljit_lazy_call_through_manager_t *manager)
+{
+    return (!manager || manager->closed || !manager->manager || !manager->engine || !manager->engine->jit) ? 1 : 0;
+}
+
+lljit_result_u64_t lljit_lazy_call_through_manager_get_trampoline(
+    lljit_lazy_call_through_manager_t *manager,
+    lljit_jitdylib_t *source_jitdylib,
+    const char *symbol,
+    int mangle)
+{
+    return lljit_lazy_call_through_manager_get_trampoline_with_notify(
+        manager,
+        source_jitdylib,
+        symbol,
+        mangle,
+        nullptr,
+        nullptr);
+}
+
+lljit_result_u64_t lljit_lazy_call_through_manager_get_trampoline_with_notify(
+    lljit_lazy_call_through_manager_t *manager,
+    lljit_jitdylib_t *source_jitdylib,
+    const char *symbol,
+    int mangle,
+    lljit_lazy_call_through_notify_resolved_callback_t notify_resolved,
+    void *user_data)
+{
+    auto *native_manager = require_lazy_call_through_manager(manager, nullptr);
+    if (!native_manager)
+        return {0, 0, new lljit_error{"LazyCallThroughManager handle is null, closed, or detached from its engine"}};
+    if (!source_jitdylib || source_jitdylib->closed || source_jitdylib->engine != manager->engine || !source_jitdylib->jd)
+        return {0, 0, new lljit_error{"source JITDylib handle is null, closed, or detached from this engine"}};
+    if (!has_text(symbol))
+        return {0, 0, new lljit_error{"symbol name is null or empty"}};
+
+    llvm::orc::SymbolStringPtr symbol_name =
+        mangle ? manager->engine->jit->mangleAndIntern(symbol)
+               : manager->engine->jit->getExecutionSession().intern(symbol);
+    auto expected_trampoline = native_manager->getCallThroughTrampoline(
+        *source_jitdylib->jd,
+        symbol_name,
+        [manager, notify_resolved, user_data](llvm::orc::ExecutorAddr resolved_address) -> llvm::Error {
+            if (manager)
+                manager->last_resolved_address.store(resolved_address.getValue(), std::memory_order_relaxed);
+            if (notify_resolved)
+            {
+                lljit_transform_output output;
+                int ok = notify_resolved(resolved_address.getValue(), &output, user_data);
+                if (!ok)
+                {
+                    std::string message = output.error_message.empty()
+                                              ? "LazyCallThroughManager notify-resolved callback failed"
+                                              : output.error_message;
+                    return llvm::make_error<llvm::StringError>(
+                        std::move(message),
+                        llvm::inconvertibleErrorCode());
+                }
+            }
+            return llvm::Error::success();
+        });
+    if (!expected_trampoline)
+        return {0, 0, make_lljit_error_ptr(expected_trampoline.takeError())};
+    return {1, expected_trampoline->getValue(), nullptr};
+}
+
+uint64_t lljit_lazy_call_through_manager_last_resolved_address(
+    lljit_lazy_call_through_manager_t *manager)
+{
+    if (!manager)
+        return 0;
+    return manager->last_resolved_address.load(std::memory_order_relaxed);
+}
+
 void lljit_materialization_result_set_error(
     lljit_materialization_result_t *result,
     const char *message)
@@ -2656,6 +3437,28 @@ void lljit_materialization_result_defer_symbols(
     }
 }
 
+void lljit_materialization_result_replace_absolute_symbol(
+    lljit_materialization_result_t *result,
+    const char *name,
+    uint64_t address)
+{
+    if (!result || !has_text(name))
+        return;
+    result->replacement_symbols.push_back({name, address, llvm::JITSymbolFlags(), false});
+}
+
+void lljit_materialization_result_replace_absolute_symbol_with_flags(
+    lljit_materialization_result_t *result,
+    const char *name,
+    uint64_t address,
+    uint32_t flags,
+    uint32_t target_flags)
+{
+    if (!result || !has_text(name))
+        return;
+    result->replacement_symbols.push_back({name, address, make_symbol_flags_from_raw(flags, target_flags), true});
+}
+
 void lljit_materialization_result_delegate_absolute_symbol(
     lljit_materialization_result_t *result,
     const char *name,
@@ -2676,6 +3479,425 @@ void lljit_materialization_result_delegate_absolute_symbol_with_flags(
     if (!result || !has_text(name))
         return;
     result->delegated_symbols.push_back({name, address, make_symbol_flags_from_raw(flags, target_flags), true});
+}
+
+lljit_materialization_responsibility_t *lljit_materialization_result_delegate_symbols(
+    lljit_materialization_result_t *result,
+    const char **symbols,
+    uint64_t symbol_count,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!result || !result->engine || !result->responsibility)
+    {
+        set_error(error, "materialization responsibility is not available");
+        return nullptr;
+    }
+    if (!symbols || symbol_count == 0)
+    {
+        set_error(error, "delegated symbol list must be non-empty");
+        return nullptr;
+    }
+
+    llvm::orc::SymbolNameSet delegated_symbol_names;
+    std::vector<llvm::orc::SymbolStringPtr> delegated_symbols;
+    delegated_symbols.reserve(static_cast<size_t>(symbol_count));
+    for (uint64_t index = 0; index < symbol_count; ++index)
+    {
+        const char *symbol = symbols[index];
+        if (!has_text(symbol))
+        {
+            set_error(error, "delegated symbol name is empty");
+            return nullptr;
+        }
+        auto symbol_name = intern_symbol_name(result->engine, symbol, result->mangle ? 1 : 0);
+        if (!result->responsibility->getSymbols().count(symbol_name))
+        {
+            set_error(error, "delegated symbol is not covered: " + std::string(symbol));
+            return nullptr;
+        }
+        if (delegated_symbol_names.count(symbol_name))
+        {
+            set_error(error, "delegated symbol is duplicated: " + std::string(symbol));
+            return nullptr;
+        }
+        delegated_symbol_names.insert(symbol_name);
+        delegated_symbols.push_back(symbol_name);
+    }
+
+    auto delegated_responsibility = result->responsibility->delegate(delegated_symbol_names);
+    if (!delegated_responsibility)
+    {
+        set_error(error, delegated_responsibility.takeError());
+        return nullptr;
+    }
+
+    auto *handle = new lljit_materialization_responsibility;
+    handle->engine = result->engine;
+    handle->mangle = result->mangle;
+    handle->responsibility = std::move(*delegated_responsibility);
+    handle->target_jitdylib_name = handle->responsibility->getTargetJITDylib().getName();
+    result->delegated_responsibility_symbols.insert(
+        result->delegated_responsibility_symbols.end(),
+        delegated_symbols.begin(),
+        delegated_symbols.end());
+    return handle;
+}
+
+void lljit_materialization_responsibility_destroy(
+    lljit_materialization_responsibility_t *responsibility)
+{
+    if (!responsibility)
+        return;
+    if (!responsibility->closed && responsibility->responsibility)
+    {
+        responsibility->responsibility->failMaterialization();
+        responsibility->failed = true;
+        responsibility->closed = true;
+        responsibility->responsibility.reset();
+    }
+    delete responsibility;
+}
+
+int lljit_materialization_responsibility_is_closed(
+    lljit_materialization_responsibility_t *responsibility)
+{
+    return !responsibility || responsibility->closed || !responsibility->responsibility;
+}
+
+const char *lljit_materialization_responsibility_target_jitdylib_name(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return nullptr;
+    }
+    return responsibility->target_jitdylib_name.c_str();
+}
+
+lljit_resource_tracker_t *lljit_materialization_responsibility_resource_tracker(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility || !responsibility->engine)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return nullptr;
+    }
+
+    auto tracker_sp = responsibility->responsibility->getResourceTracker();
+    if (!tracker_sp)
+    {
+        set_error(error, "materialization resource tracker is not available");
+        return nullptr;
+    }
+
+    auto *tracker = new lljit_resource_tracker;
+    tracker->engine = responsibility->engine;
+    tracker->tracker = tracker_sp;
+    return tracker;
+}
+
+uint64_t lljit_materialization_responsibility_resource_key(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return 0;
+    }
+
+    auto tracker_sp = responsibility->responsibility->getResourceTracker();
+    if (!tracker_sp)
+    {
+        set_error(error, "materialization resource tracker is not available");
+        return 0;
+    }
+
+    llvm::orc::ResourceKey key = 0;
+    if (auto key_error = tracker_sp->withResourceKeyDo(
+            [&](llvm::orc::ResourceKey resource_key)
+            {
+                key = resource_key;
+            }))
+    {
+        set_error(error, std::move(key_error));
+        return 0;
+    }
+    return static_cast<uint64_t>(key);
+}
+
+int lljit_materialization_responsibility_notify_resolved_absolute_symbols(
+    lljit_materialization_responsibility_t *responsibility,
+    const char **symbols,
+    const uint64_t *addresses,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t symbol_count,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility || !responsibility->engine)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return 0;
+    }
+    if (!symbols || !addresses || !flags || !target_flags || symbol_count == 0)
+    {
+        set_error(error, "resolved symbol arrays are empty or incomplete");
+        return 0;
+    }
+
+    llvm::orc::SymbolMap resolved_symbols;
+    for (uint64_t index = 0; index < symbol_count; ++index)
+    {
+        const char *symbol = symbols[index];
+        if (!has_text(symbol))
+        {
+            set_error(error, "resolved symbol name is empty");
+            return 0;
+        }
+        auto symbol_name = intern_symbol_name(responsibility->engine, symbol, responsibility->mangle ? 1 : 0);
+        if (!responsibility->responsibility->getSymbols().count(symbol_name))
+        {
+            set_error(error, "resolved symbol is not covered: " + std::string(symbol));
+            return 0;
+        }
+        if (resolved_symbols.count(symbol_name))
+        {
+            set_error(error, "resolved symbol is duplicated: " + std::string(symbol));
+            return 0;
+        }
+        resolved_symbols[symbol_name] = llvm::orc::ExecutorSymbolDef(
+            llvm::orc::ExecutorAddr(addresses[index]),
+            make_symbol_flags_from_raw(flags[index], target_flags[index]));
+    }
+
+    if (auto resolve_error = responsibility->responsibility->notifyResolved(std::move(resolved_symbols)))
+    {
+        responsibility->responsibility->failMaterialization();
+        responsibility->failed = true;
+        responsibility->closed = true;
+        responsibility->responsibility.reset();
+        set_error(error, std::move(resolve_error));
+        return 0;
+    }
+
+    responsibility->resolved = true;
+    return 1;
+}
+
+int lljit_materialization_responsibility_define_materializing_symbols(
+    lljit_materialization_responsibility_t *responsibility,
+    const char **symbols,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t symbol_count,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility || !responsibility->engine)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return 0;
+    }
+    if (!symbols || !flags || !target_flags || symbol_count == 0)
+    {
+        set_error(error, "materializing symbol arrays are empty or incomplete");
+        return 0;
+    }
+
+    llvm::orc::SymbolFlagsMap new_symbol_flags;
+    for (uint64_t index = 0; index < symbol_count; ++index)
+    {
+        const char *symbol = symbols[index];
+        if (!has_text(symbol))
+        {
+            set_error(error, "materializing symbol name is empty");
+            return 0;
+        }
+        auto symbol_name = intern_symbol_name(responsibility->engine, symbol, responsibility->mangle ? 1 : 0);
+        if (responsibility->responsibility->getSymbols().count(symbol_name) || new_symbol_flags.count(symbol_name))
+        {
+            set_error(error, "materializing symbol is already covered: " + std::string(symbol));
+            return 0;
+        }
+        new_symbol_flags[symbol_name] = make_symbol_flags_from_raw(flags[index], target_flags[index]);
+    }
+
+    if (auto define_error = responsibility->responsibility->defineMaterializing(std::move(new_symbol_flags)))
+    {
+        responsibility->responsibility->failMaterialization();
+        responsibility->failed = true;
+        responsibility->closed = true;
+        responsibility->responsibility.reset();
+        set_error(error, std::move(define_error));
+        return 0;
+    }
+    return 1;
+}
+
+int lljit_materialization_responsibility_add_emitted_dependency(
+    lljit_materialization_responsibility_t *responsibility,
+    const char **symbols,
+    uint64_t symbol_count,
+    lljit_jitdylib_t *dependency_jitdylib,
+    const char **dependency_symbols,
+    uint64_t dependency_symbol_count,
+    int mangle,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility || !responsibility->engine)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return 0;
+    }
+    if (!symbols || symbol_count == 0 || !dependency_symbols || dependency_symbol_count == 0)
+    {
+        set_error(error, "emitted dependency symbol lists must be non-empty");
+        return 0;
+    }
+    auto *dependency_jd = require_jitdylib(dependency_jitdylib, error);
+    if (!dependency_jd)
+        return 0;
+    if (dependency_jitdylib->engine != responsibility->engine)
+    {
+        set_error(error, "dependency JITDylib belongs to a different LLJIT engine");
+        return 0;
+    }
+
+    lljit_materialization_responsibility::EmittedDependency dependency;
+    dependency.dependency_jd = dependency_jd;
+    dependency.mangle = mangle != 0;
+    dependency.symbols.reserve(static_cast<size_t>(symbol_count));
+    dependency.dependency_symbols.reserve(static_cast<size_t>(dependency_symbol_count));
+
+    for (uint64_t index = 0; index < symbol_count; ++index)
+    {
+        const char *symbol = symbols[index];
+        if (!has_text(symbol))
+        {
+            set_error(error, "emitted dependency symbol name is empty");
+            return 0;
+        }
+        auto symbol_name = intern_symbol_name(responsibility->engine, symbol, responsibility->mangle ? 1 : 0);
+        if (!responsibility->responsibility->getSymbols().count(symbol_name))
+        {
+            set_error(error, "emitted dependency symbol is not covered: " + std::string(symbol));
+            return 0;
+        }
+        dependency.symbols.emplace_back(symbol);
+    }
+
+    for (uint64_t index = 0; index < dependency_symbol_count; ++index)
+    {
+        const char *dependency_symbol = dependency_symbols[index];
+        if (!has_text(dependency_symbol))
+        {
+            set_error(error, "emitted dependency target symbol name is empty");
+            return 0;
+        }
+        dependency.dependency_symbols.emplace_back(dependency_symbol);
+    }
+
+    responsibility->emitted_dependencies.push_back(std::move(dependency));
+    return 1;
+}
+
+int lljit_materialization_responsibility_notify_emitted(
+    lljit_materialization_responsibility_t *responsibility,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!responsibility || responsibility->closed || !responsibility->responsibility)
+    {
+        set_error(error, "MaterializationResponsibility is closed");
+        return 0;
+    }
+
+    std::vector<llvm::orc::SymbolDependenceGroup> emitted_dependencies;
+    emitted_dependencies.reserve(responsibility->emitted_dependencies.size());
+    for (const auto &dependency : responsibility->emitted_dependencies)
+    {
+        llvm::orc::SymbolDependenceGroup group;
+        for (const auto &symbol : dependency.symbols)
+        {
+            auto symbol_name = intern_symbol_name(responsibility->engine, symbol.c_str(), responsibility->mangle ? 1 : 0);
+            if (!responsibility->responsibility->getSymbols().count(symbol_name))
+            {
+                responsibility->responsibility->failMaterialization();
+                responsibility->failed = true;
+                responsibility->closed = true;
+                responsibility->responsibility.reset();
+                set_error(error, "emitted dependency symbol is not covered: " + symbol);
+                return 0;
+            }
+            group.Symbols.insert(symbol_name);
+        }
+        for (const auto &dependency_symbol : dependency.dependency_symbols)
+            group.Dependencies[dependency.dependency_jd].insert(
+                intern_symbol_name(responsibility->engine, dependency_symbol.c_str(), dependency.mangle ? 1 : 0));
+        emitted_dependencies.push_back(std::move(group));
+    }
+
+    if (auto emit_error = responsibility->responsibility->notifyEmitted(emitted_dependencies))
+    {
+        responsibility->responsibility->failMaterialization();
+        responsibility->failed = true;
+        responsibility->closed = true;
+        responsibility->responsibility.reset();
+        set_error(error, std::move(emit_error));
+        return 0;
+    }
+
+    responsibility->emitted = true;
+    responsibility->closed = true;
+    responsibility->responsibility.reset();
+    return 1;
+}
+
+void lljit_materialization_responsibility_fail(
+    lljit_materialization_responsibility_t *responsibility)
+{
+    if (!responsibility || responsibility->closed || !responsibility->responsibility)
+        return;
+    responsibility->responsibility->failMaterialization();
+    responsibility->failed = true;
+    responsibility->closed = true;
+    responsibility->responsibility.reset();
+}
+
+void lljit_materialization_responsibility_fail_with_message(
+    lljit_materialization_responsibility_t *responsibility,
+    const char *message)
+{
+    if (!responsibility || responsibility->closed || !responsibility->responsibility)
+        return;
+    std::string error_message = has_text(message) ? message : "MaterializationResponsibility failed";
+    auto &session = responsibility->responsibility->getExecutionSession();
+    responsibility->responsibility->failMaterialization();
+    responsibility->failed = true;
+    responsibility->closed = true;
+    responsibility->responsibility.reset();
+    session.reportError(
+        llvm::make_error<llvm::StringError>(
+            std::move(error_message),
+            llvm::inconvertibleErrorCode()));
 }
 
 lljit_resource_tracker_t *lljit_materialization_result_resource_tracker(
@@ -2885,7 +4107,7 @@ lljit_engine_t *lljit_engine_create_with_jtmb(
     const lljit_jit_target_machine_builder_t *jtmb,
     lljit_error_t **error)
 {
-    return lljit_engine_create_with_object_cache(options, jtmb, nullptr, nullptr, nullptr, error);
+    return lljit_engine_create_with_object_cache(options, jtmb, nullptr, nullptr, nullptr, nullptr, error);
 }
 
 lljit_engine_t *lljit_engine_create_with_object_cache(
@@ -2893,6 +4115,7 @@ lljit_engine_t *lljit_engine_create_with_object_cache(
     const lljit_jit_target_machine_builder_t *jtmb,
     lljit_object_cache_get_callback_t get_callback,
     lljit_object_cache_notify_callback_t notify_callback,
+    lljit_notify_created_callback_t notify_created_callback,
     void *user_data,
     lljit_error_t **error)
 {
@@ -2901,7 +4124,7 @@ lljit_engine_t *lljit_engine_create_with_object_cache(
     if (!ensure_native_target(error))
         return nullptr;
 
-    auto expected_created = create_jit(options, jtmb, get_callback, notify_callback, user_data);
+    auto expected_created = create_jit(options, jtmb, get_callback, notify_callback, notify_created_callback, user_data);
     if (!expected_created)
     {
         set_error(error, expected_created.takeError());
@@ -2909,6 +4132,54 @@ lljit_engine_t *lljit_engine_create_with_object_cache(
     }
 
     return wrap_jit(std::move(*expected_created), options && options->use_jitlink > 0);
+}
+
+lljit_engine_t *lljit_lazy_engine_create(
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb,
+    lljit_notify_created_callback_t notify_created_callback,
+    void *user_data,
+    lljit_error_t **error)
+{
+    return lljit_lazy_engine_create_with_object_cache(
+        options,
+        jtmb,
+        nullptr,
+        nullptr,
+        notify_created_callback,
+        user_data,
+        error);
+}
+
+lljit_engine_t *lljit_lazy_engine_create_with_object_cache(
+    const lljit_engine_options_t *options,
+    const lljit_jit_target_machine_builder_t *jtmb,
+    lljit_object_cache_get_callback_t get_callback,
+    lljit_object_cache_notify_callback_t notify_callback,
+    lljit_notify_created_callback_t notify_created_callback,
+    void *user_data,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!ensure_native_target(error))
+        return nullptr;
+
+    auto expected_created = create_lazy_jit(
+        options,
+        jtmb,
+        notify_created_callback,
+        user_data,
+        get_callback,
+        notify_callback,
+        user_data);
+    if (!expected_created)
+    {
+        set_error(error, expected_created.takeError());
+        return nullptr;
+    }
+
+    return wrap_jit(std::move(*expected_created), options && options->use_jitlink > 0, true);
 }
 
 void lljit_engine_destroy(lljit_engine_t *engine)
@@ -3410,6 +4681,59 @@ int lljit_object_layer_is_jitlink(lljit_object_layer_t *layer)
     if (!native_layer)
         return 0;
     return llvm::isa<llvm::orc::ObjectLinkingLayer>(native_layer) ? 1 : 0;
+}
+
+lljit_result_string_t lljit_object_layer_plugin_capabilities(
+    lljit_object_layer_t *layer)
+{
+    auto *native_layer = require_object_layer(layer, nullptr);
+    if (!native_layer)
+        return {0, nullptr, new lljit_error{"ObjectLayer handle is null, closed, or detached from its engine"}};
+
+    std::ostringstream out;
+    out << '{';
+    auto *object_linking_layer = llvm::dyn_cast<llvm::orc::ObjectLinkingLayer>(native_layer);
+    if (!object_linking_layer)
+    {
+        out << "\"is_object_linking_layer\":false";
+        out << ",\"supports_eh_frame_registration\":false";
+        out << ",\"supports_unwind_info_registration\":false";
+        out << ",\"eh_frame_message\":";
+        append_json_string(out, "ObjectLayer is not an ObjectLinkingLayer");
+        out << ",\"unwind_info_message\":";
+        append_json_string(out, "ObjectLayer is not an ObjectLinkingLayer");
+        out << '}';
+        return {1, copy_c_string(out.str()), nullptr};
+    }
+
+    bool supports_eh_frame_registration = false;
+    bool supports_unwind_info_registration = false;
+    std::string eh_frame_message = "available";
+    std::string unwind_info_message = "available";
+
+    auto expected_eh_frame_plugin = llvm::orc::EHFrameRegistrationPlugin::Create(
+        object_linking_layer->getExecutionSession());
+    if (expected_eh_frame_plugin)
+        supports_eh_frame_registration = true;
+    else
+        eh_frame_message = llvm::toString(expected_eh_frame_plugin.takeError());
+
+    auto expected_unwind_info_plugin = llvm::orc::UnwindInfoRegistrationPlugin::Create(
+        object_linking_layer->getExecutionSession());
+    if (expected_unwind_info_plugin)
+        supports_unwind_info_registration = true;
+    else
+        unwind_info_message = llvm::toString(expected_unwind_info_plugin.takeError());
+
+    out << "\"is_object_linking_layer\":true";
+    out << ",\"supports_eh_frame_registration\":" << (supports_eh_frame_registration ? "true" : "false");
+    out << ",\"supports_unwind_info_registration\":" << (supports_unwind_info_registration ? "true" : "false");
+    out << ",\"eh_frame_message\":";
+    append_json_string(out, eh_frame_message);
+    out << ",\"unwind_info_message\":";
+    append_json_string(out, unwind_info_message);
+    out << '}';
+    return {1, copy_c_string(out.str()), nullptr};
 }
 
 int lljit_object_linking_layer_set_override_object_flags_with_responsibility_flags(
@@ -3986,6 +5310,117 @@ lljit_definition_generator_t *lljit_jitdylib_add_dynamic_library_generator(
     return new lljit_definition_generator{jitdylib->engine, jd, &generator_ref, false};
 }
 
+lljit_definition_generator_t *lljit_jitdylib_add_callback_generator(
+    lljit_jitdylib_t *jitdylib,
+    lljit_definition_generator_callback_t callback,
+    void *user_data,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *jd = require_jitdylib(jitdylib, error);
+    if (!jd)
+        return nullptr;
+    if (!callback)
+    {
+        set_error(error, "DefinitionGenerator callback is null");
+        return nullptr;
+    }
+    auto generator = std::make_unique<CallbackDefinitionGenerator>(callback, user_data);
+    auto &generator_ref = jd->addGenerator(std::move(generator));
+    return new lljit_definition_generator{jitdylib->engine, jd, &generator_ref, false};
+}
+
+lljit_definition_generator_t *lljit_jitdylib_add_reexports_generator(
+    lljit_jitdylib_t *jitdylib,
+    lljit_jitdylib_t *source_jitdylib,
+    int source_jitdylib_lookup_flags,
+    lljit_symbol_predicate_callback_t predicate,
+    void *user_data,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *jd = require_jitdylib(jitdylib, error);
+    if (!jd)
+        return nullptr;
+    auto *source_jd = require_jitdylib(source_jitdylib, error);
+    if (!source_jd)
+        return nullptr;
+    if (jitdylib->engine != source_jitdylib->engine)
+    {
+        set_error(error, "target and source JITDylibs belong to different LLJIT engines");
+        return nullptr;
+    }
+    auto source_lookup_flags = parse_jitdylib_lookup_flags(source_jitdylib_lookup_flags, error);
+    if (!source_lookup_flags)
+        return nullptr;
+
+    auto generator = std::make_unique<llvm::orc::ReexportsGenerator>(
+        *source_jd,
+        *source_lookup_flags,
+        make_symbol_predicate(predicate, user_data));
+    auto &generator_ref = jd->addGenerator(std::move(generator));
+    return new lljit_definition_generator{jitdylib->engine, jd, &generator_ref, false};
+}
+
+lljit_definition_generator_t *lljit_jitdylib_add_static_library_generator_file(
+    lljit_jitdylib_t *jitdylib,
+    const char *path,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *jd = require_jitdylib(jitdylib, error);
+    if (!jd)
+        return nullptr;
+    if (!has_text(path))
+    {
+        set_error(error, "static library path is empty");
+        return nullptr;
+    }
+    auto expected_generator = llvm::orc::StaticLibraryDefinitionGenerator::Load(
+        jitdylib->engine->jit->getObjLinkingLayer(),
+        path);
+    if (!expected_generator)
+    {
+        set_error(error, expected_generator.takeError());
+        return nullptr;
+    }
+    auto &generator_ref = jd->addGenerator(std::move(*expected_generator));
+    return new lljit_definition_generator{jitdylib->engine, jd, &generator_ref, false};
+}
+
+lljit_definition_generator_t *lljit_jitdylib_add_static_library_generator(
+    lljit_jitdylib_t *jitdylib,
+    const char *archive_name,
+    const char *data,
+    uint64_t size,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *jd = require_jitdylib(jitdylib, error);
+    if (!jd)
+        return nullptr;
+    if (!data)
+    {
+        set_error(error, "static library archive input is null");
+        return nullptr;
+    }
+    auto buffer = make_buffer(data, size, has_text(archive_name) ? archive_name : "<lljit-archive>");
+    auto expected_generator = llvm::orc::StaticLibraryDefinitionGenerator::Create(
+        jitdylib->engine->jit->getObjLinkingLayer(),
+        std::move(buffer));
+    if (!expected_generator)
+    {
+        set_error(error, expected_generator.takeError());
+        return nullptr;
+    }
+    auto &generator_ref = jd->addGenerator(std::move(*expected_generator));
+    return new lljit_definition_generator{jitdylib->engine, jd, &generator_ref, false};
+}
+
 int lljit_definition_generator_remove(
     lljit_definition_generator_t *generator,
     lljit_error_t **error)
@@ -4145,7 +5580,17 @@ int lljit_thread_safe_context_is_closed(lljit_thread_safe_context_t *context)
 void lljit_execution_session_destroy(lljit_execution_session_t *session)
 {
     if (session)
+    {
+        if (session->session && session->error_reporter)
+        {
+            session->session->setErrorReporter([](llvm::Error err) {
+                llvm::logAllUnhandledErrors(std::move(err), llvm::errs(), "JIT session error: ");
+            });
+            session->error_reporter = nullptr;
+            session->error_reporter_user_data = nullptr;
+        }
         session->closed = true;
+    }
     delete session;
 }
 
@@ -4200,6 +5645,35 @@ lljit_jitdylib_t *lljit_execution_session_create_bare_jitdylib(
     }
     auto &jd = es->createBareJITDylib(name);
     return wrap_jitdylib(session->engine, jd);
+}
+
+lljit_jitdylib_t *lljit_execution_session_create_jitdylib(
+    lljit_execution_session_t *session,
+    const char *name,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *es = require_execution_session(session, error);
+    if (!es)
+        return nullptr;
+    if (!has_text(name))
+    {
+        set_error(error, "JITDylib name is empty");
+        return nullptr;
+    }
+    if (es->getJITDylibByName(name))
+    {
+        set_error(error, "JITDylib already exists: " + std::string(name));
+        return nullptr;
+    }
+    auto expected_jd = es->createJITDylib(name);
+    if (!expected_jd)
+    {
+        set_error(error, expected_jd.takeError());
+        return nullptr;
+    }
+    return wrap_jitdylib(session->engine, *expected_jd);
 }
 
 lljit_jitdylib_t *lljit_execution_session_get_jitdylib_by_name(
@@ -4330,6 +5804,49 @@ void lljit_execution_session_report_error(
     es->reportError(llvm::make_error<llvm::StringError>(
         has_text(message) ? message : "lljit reported error",
         llvm::inconvertibleErrorCode()));
+}
+
+int lljit_execution_session_set_error_reporter(
+    lljit_execution_session_t *session,
+    lljit_error_reporter_callback_t callback,
+    void *user_data,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *es = require_execution_session(session, error);
+    if (!es)
+        return 0;
+    if (!callback)
+    {
+        set_error(error, "error reporter callback is null");
+        return 0;
+    }
+    session->error_reporter = callback;
+    session->error_reporter_user_data = user_data;
+    es->setErrorReporter([session](llvm::Error err) {
+        std::string message = llvm::toString(std::move(err));
+        if (session && !session->closed && session->error_reporter)
+            session->error_reporter(message.c_str(), session->error_reporter_user_data);
+    });
+    return 1;
+}
+
+int lljit_execution_session_clear_error_reporter(
+    lljit_execution_session_t *session,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *es = require_execution_session(session, error);
+    if (!es)
+        return 0;
+    session->error_reporter = nullptr;
+    session->error_reporter_user_data = nullptr;
+    es->setErrorReporter([](llvm::Error err) {
+        llvm::logAllUnhandledErrors(std::move(err), llvm::errs(), "JIT session error: ");
+    });
+    return 1;
 }
 
 lljit_resource_manager_t *lljit_execution_session_register_resource_manager(
@@ -5699,6 +7216,80 @@ int lljit_jitdylib_define_reexports_with_flags(
     return 1;
 }
 
+int lljit_jitdylib_define_lazy_reexports_with_flags(
+    lljit_jitdylib_t *jitdylib,
+    lljit_jitdylib_t *source_jitdylib,
+    lljit_lazy_call_through_manager_t *call_through_manager,
+    lljit_indirect_stubs_manager_t *stubs_manager,
+    const char **alias_names,
+    const char **aliasee_names,
+    const uint32_t *flags,
+    const uint32_t *target_flags,
+    uint64_t alias_count,
+    int mangle,
+    lljit_resource_tracker_t *tracker,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    auto *jd = require_jitdylib(jitdylib, error);
+    if (!jd)
+        return 0;
+    auto *source_jd = require_jitdylib(source_jitdylib, error);
+    if (!source_jd)
+        return 0;
+    if (source_jitdylib->engine != jitdylib->engine)
+    {
+        set_error(error, "lazy reexports require source and target JITDylibs from the same engine");
+        return 0;
+    }
+    auto *native_call_through_manager = require_lazy_call_through_manager(call_through_manager, error);
+    if (!native_call_through_manager)
+        return 0;
+    if (call_through_manager->engine != jitdylib->engine)
+    {
+        set_error(error, "lazy call-through manager belongs to a different engine");
+        return 0;
+    }
+    auto *native_stubs_manager = require_indirect_stubs_manager(stubs_manager, error);
+    if (!native_stubs_manager)
+        return 0;
+    auto rt = tracker_or_default(jitdylib, tracker, error);
+    if (!rt)
+        return 0;
+    if (!flags || !target_flags)
+    {
+        set_error(error, "lazy reexport flag arrays are empty or incomplete");
+        return 0;
+    }
+
+    auto expected_aliases = make_symbol_alias_map(
+        jitdylib->engine,
+        alias_names,
+        aliasee_names,
+        alias_count,
+        flags,
+        target_flags,
+        mangle);
+    if (!expected_aliases)
+    {
+        set_error(error, expected_aliases.takeError());
+        return 0;
+    }
+    if (auto define_error = jd->define(
+            llvm::orc::lazyReexports(
+                *native_call_through_manager,
+                *native_stubs_manager,
+                *source_jd,
+                std::move(*expected_aliases)),
+            rt))
+    {
+        set_error(error, std::move(define_error));
+        return 0;
+    }
+    return 1;
+}
+
 lljit_result_u64_t lljit_jitdylib_lookup(
     lljit_jitdylib_t *jitdylib,
     const char *symbol,
@@ -5749,6 +7340,41 @@ int lljit_engine_add_ir_to_jitdylib(
     if (error)
         *error = nullptr;
     return add_thread_safe_module(engine, jitdylib_name, parse_ir_module(engine, module_name, ir), error);
+}
+
+int lljit_lazy_engine_add_ir_to_jitdylib(
+    lljit_engine_t *engine,
+    const char *jitdylib_name,
+    const char *module_name,
+    const char *ir,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    return add_lazy_thread_safe_module(engine, jitdylib_name, parse_ir_module(engine, module_name, ir), error);
+}
+
+int lljit_lazy_jitdylib_add_thread_safe_module(
+    lljit_jitdylib_t *jitdylib,
+    lljit_thread_safe_module_t *module,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    return add_owned_lazy_thread_safe_module(jitdylib, module, error);
+}
+
+int lljit_lazy_engine_add_bitcode_to_jitdylib(
+    lljit_engine_t *engine,
+    const char *jitdylib_name,
+    const char *module_name,
+    const char *data,
+    uint64_t size,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    return add_lazy_thread_safe_module(engine, jitdylib_name, parse_bitcode_module(engine, module_name, data, size), error);
 }
 
 int lljit_engine_add_bitcode_to_jitdylib(
@@ -6219,6 +7845,24 @@ lljit_call_result_i64_t lljit_call_i64_0_catching(uint64_t function_address)
     try
     {
         return {1, 0, function(), nullptr};
+    }
+    catch (const std::exception &ex)
+    {
+        return {0, 1, 0, exception_error("uncaught native exception: ", ex)};
+    }
+    catch (...)
+    {
+        return {0, 1, 0, unknown_exception_error("uncaught unknown native exception")};
+    }
+}
+
+lljit_call_result_ptr_t lljit_call_ptr_0_catching(uint64_t function_address)
+{
+    using function_t = void *(*)();
+    auto function = reinterpret_cast<function_t>(static_cast<uintptr_t>(function_address));
+    try
+    {
+        return {1, 0, reinterpret_cast<uint64_t>(function()), nullptr};
     }
     catch (const std::exception &ex)
     {

@@ -9,13 +9,17 @@ from dataclasses import dataclass, field
 from .._loader import (
     AbsoluteDiscardCallback,
     AbsoluteMaterializationCallback,
+    DefinitionGeneratorCallback,
     DynamicLibrarySymbolPredicateCallback,
     EngineOptions,
+    ErrorReporterCallback,
     IRLayerNotifyCompiledCallback,
     IRTransformCallback,
+    LazyCallThroughNotifyResolvedCallback,
     NativeIRManglingOptions,
     NativeMCTargetOptions,
     NativeTargetOptions,
+    NotifyCreatedCallback,
     ObjectCacheGetCallback,
     ObjectCacheNotifyCallback,
     ObjectTransformCallback,
@@ -110,6 +114,26 @@ _JITDYLIB_LOOKUP_FLAGS = {
     JITDylibLookupFlags.MATCH_EXPORTED_SYMBOLS_ONLY: 0,
     JITDylibLookupFlags.MATCH_ALL_SYMBOLS: 1,
 }
+
+_PLATFORM_SETUP = {
+    "default": -1,
+    "inactive": 0,
+    "generic": 1,
+}
+_COMPILE_FUNCTION_CREATOR = {
+    "simple": 0,
+    "concurrent": 1,
+    "default": 2,
+}
+_PROCESS_SYMBOLS_JITDYLIB_SETUP = {
+    "disabled": 0,
+    "default": 1,
+}
+_LAZY_PARTITION_FUNCTION = {
+    "default": 0,
+    "compile-requested": 1,
+    "compile-whole-module": 2,
+}
 _SYMBOL_STATE = {
     SymbolState.NEVER_SEARCHED: 1,
     SymbolState.MATERIALIZING: 2,
@@ -117,6 +141,22 @@ _SYMBOL_STATE = {
     SymbolState.EMITTED: 4,
     SymbolState.READY: 5,
 }
+
+
+def _symbol_lookup_flags_value(flags: str) -> int:
+    try:
+        return _SYMBOL_LOOKUP_FLAGS[flags]
+    except KeyError:
+        raise ValueError(f"unknown symbol lookup flags: {flags}") from None
+
+
+def _jitdylib_lookup_flags_value(flags: str) -> int:
+    try:
+        return _JITDYLIB_LOOKUP_FLAGS[flags]
+    except KeyError:
+        raise ValueError(f"unknown JITDylib lookup flags: {flags}") from None
+
+
 _EXCEPTION_HANDLING = {
     "none": 0,
     "dwarf-cfi": 1,
@@ -222,25 +262,7 @@ def _materialization_result_flags(result, count_fn, name_fn, flags_fn, target_fl
 
 
 def _raw_symbol_flags(flags: JITSymbolFlags) -> int:
-    raw = int(flags.raw)
-    if raw:
-        return raw
-    result = 0
-    if flags.has_error:
-        result |= 0x01
-    if flags.weak:
-        result |= 0x02
-    if flags.common:
-        result |= 0x04
-    if flags.absolute:
-        result |= 0x08
-    if flags.exported:
-        result |= 0x10
-    if flags.callable:
-        result |= 0x20
-    if flags.materialization_side_effects_only:
-        result |= 0x40
-    return result
+    return flags.to_raw()
 
 
 def _set_materialization_absolute_symbol(result, symbol_name: str, symbol) -> None:
@@ -277,6 +299,321 @@ def _delegate_materialization_absolute_symbol(result, symbol_name: str, symbol) 
         )
 
 
+class MaterializationResponsibility:
+    """Callback-scoped wrapper for a delegated ORC materialization responsibility."""
+
+    def __init__(
+        self,
+        handle,
+        symbols: tuple[str, ...],
+        requested_symbols: tuple[str, ...],
+        initializer_symbol: str | None,
+        symbol_flags: dict[str, JITSymbolFlags],
+        requested_symbol_flags: dict[str, JITSymbolFlags],
+        jitdylib: "JITDylib",
+    ) -> None:
+        self._handle = handle
+        self.symbols = symbols
+        self.requested_symbols = requested_symbols
+        self.initializer_symbol = initializer_symbol
+        self.symbol_flags = dict(symbol_flags)
+        self.requested_symbol_flags = dict(requested_symbol_flags)
+        self._jitdylib = jitdylib
+        self._closed = False
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def _require_open(self):
+        if self._closed or not self._handle:
+            raise InvalidStateError("MaterializationResponsibility is closed")
+        if native().lljit_materialization_responsibility_is_closed(self._handle):
+            self._closed = True
+            raise InvalidStateError("MaterializationResponsibility is closed")
+        return self._handle
+
+    @property
+    def closed(self) -> bool:
+        """Return whether this delegated responsibility has been closed."""
+
+        if self._closed or not self._handle:
+            return True
+        if native().lljit_materialization_responsibility_is_closed(self._handle):
+            self._closed = True
+        return self._closed
+
+    @property
+    def target_jitdylib_name(self) -> str:
+        """Return the target ``JITDylib`` name for this delegated responsibility."""
+
+        handle = self._require_open()
+        error = ctypes.c_void_p()
+        value = native().lljit_materialization_responsibility_target_jitdylib_name(handle, ctypes.byref(error))
+        if not value:
+            _raise_native(error, "failed to get delegated responsibility target JITDylib name")
+        return _decode_native_string(value)
+
+    @property
+    def target_jitdylib(self) -> "JITDylib":
+        """Return the target ``JITDylib`` object for this delegated responsibility."""
+
+        self._require_open()
+        return self._jitdylib
+
+    @property
+    def execution_session(self) -> "ExecutionSession":
+        """Return the owning ORC ``ExecutionSession`` for this delegated responsibility."""
+
+        return self.target_jitdylib._owner.execution_session
+
+    def resource_tracker(self) -> "ResourceTracker":
+        """Return the ORC ``ResourceTracker`` associated with this responsibility."""
+
+        handle = self._require_open()
+        error = ctypes.c_void_p()
+        tracker_handle = native().lljit_materialization_responsibility_resource_tracker(handle, ctypes.byref(error))
+        if not tracker_handle:
+            _raise_native(error, "failed to get delegated responsibility resource tracker")
+        return ResourceTracker(tracker_handle, self._jitdylib)
+
+    def resource_key(self) -> int:
+        """Return the ORC resource key associated with this delegated responsibility."""
+
+        handle = self._require_open()
+        error = ctypes.c_void_p()
+        key = native().lljit_materialization_responsibility_resource_key(handle, ctypes.byref(error))
+        if error:
+            _raise_native(error, "failed to get delegated responsibility resource key")
+        return int(key)
+
+    def has_symbol(self, name: str) -> bool:
+        """Return whether this delegated responsibility covers ``name``."""
+
+        return name in self.symbol_flags
+
+    def symbol_flags_for(self, name: str) -> JITSymbolFlags:
+        """Return declared flags for a covered symbol."""
+
+        try:
+            return self.symbol_flags[name]
+        except KeyError as exc:
+            raise KeyError(f"delegated materialization responsibility does not cover symbol: {name}") from exc
+
+    def is_symbol_requested(self, name: str) -> bool:
+        """Return whether ``name`` currently has a pending query."""
+
+        return name in self.requested_symbol_flags
+
+    def requested_symbol_flags_for(self, name: str) -> JITSymbolFlags:
+        """Return declared flags for a currently requested symbol."""
+
+        try:
+            return self.requested_symbol_flags[name]
+        except KeyError as exc:
+            raise KeyError(f"delegated materialization responsibility did not request symbol: {name}") from exc
+
+    def notify_resolved_absolute_symbol(
+        self,
+        name: str,
+        address: int,
+        flags: JITSymbolFlags | None = None,
+    ) -> None:
+        """Resolve one delegated absolute symbol."""
+
+        symbol = int(address) if flags is None else JITEvaluatedSymbol(int(address), flags)
+        self.notify_resolved_absolute_symbols({name: symbol})
+
+    def notify_resolved_absolute_symbols(self, symbols) -> None:
+        """Resolve delegated absolute symbols from a mapping of names to addresses or symbols."""
+
+        handle = self._require_open()
+        symbol_map = dict(symbols)
+        if not symbol_map:
+            raise ValueError("resolved symbol map must be non-empty")
+
+        covered = set(self.symbols)
+        names = tuple(symbol_map)
+        addresses: list[int] = []
+        raw_flags: list[int] = []
+        raw_target_flags: list[int] = []
+        for symbol_name, symbol in symbol_map.items():
+            if symbol_name not in covered:
+                raise ValueError(f"resolved symbol is not covered by this delegated responsibility: {symbol_name}")
+            if isinstance(symbol, JITEvaluatedSymbol):
+                addresses.append(int(symbol.address))
+                raw_flags.append(_raw_symbol_flags(symbol.flags))
+                raw_target_flags.append(int(symbol.flags.target_flags))
+            else:
+                flags = self.symbol_flags.get(symbol_name, JITSymbolFlags(exported=True, callable=True, absolute=True))
+                addresses.append(int(symbol))
+                raw_flags.append(_raw_symbol_flags(flags))
+                raw_target_flags.append(int(flags.target_flags))
+
+        name_array, _name_bytes = _native_string_array(names, name="symbol")
+        address_array = (ctypes.c_uint64 * len(addresses))(*addresses)
+        raw_flag_array = (ctypes.c_uint32 * len(raw_flags))(*raw_flags)
+        raw_target_flag_array = (ctypes.c_uint32 * len(raw_target_flags))(*raw_target_flags)
+        error = ctypes.c_void_p()
+        ok = native().lljit_materialization_responsibility_notify_resolved_absolute_symbols(
+            handle,
+            name_array,
+            address_array,
+            raw_flag_array,
+            raw_target_flag_array,
+            len(names),
+            ctypes.byref(error),
+        )
+        if not ok:
+            self._closed = True
+            _raise_native(error, "failed to resolve delegated materialization responsibility")
+
+    def define_materializing_symbol(self, name: str, flags: JITSymbolFlags | None = None) -> None:
+        """Claim responsibility for one symbol added by this delegated responsibility."""
+
+        if flags is None:
+            flags = JITSymbolFlags(exported=True, callable=True, absolute=True)
+        self.define_materializing_symbols({name: flags})
+
+    def define_materializing_symbols(self, symbols) -> None:
+        """Claim responsibility for symbols added by this delegated responsibility."""
+
+        handle = self._require_open()
+        if isinstance(symbols, dict):
+            symbol_flags = dict(symbols)
+        else:
+            default_flags = JITSymbolFlags(exported=True, callable=True, absolute=True)
+            symbol_names = tuple(symbols)
+            if len(set(symbol_names)) != len(symbol_names):
+                raise ValueError("materializing symbol list contains duplicates")
+            symbol_flags = {name: default_flags for name in symbol_names}
+        if not symbol_flags:
+            raise ValueError("materializing symbol map must be non-empty")
+
+        covered = set(self.symbols)
+        names = tuple(symbol_flags)
+        raw_flags: list[int] = []
+        raw_target_flags: list[int] = []
+        seen: set[str] = set()
+        for name, flags in symbol_flags.items():
+            if name in covered:
+                raise ValueError(f"materializing symbol is already covered by this delegated responsibility: {name}")
+            if name in seen:
+                raise ValueError(f"materializing symbol is duplicated: {name}")
+            if not isinstance(flags, JITSymbolFlags):
+                raise TypeError("materializing symbol flag values must be JITSymbolFlags")
+            seen.add(name)
+            raw_flags.append(_raw_symbol_flags(flags))
+            raw_target_flags.append(int(flags.target_flags))
+
+        name_array, _name_bytes = _native_string_array(names, name="symbol")
+        raw_flag_array = (ctypes.c_uint32 * len(raw_flags))(*raw_flags)
+        raw_target_flag_array = (ctypes.c_uint32 * len(raw_target_flags))(*raw_target_flags)
+        error = ctypes.c_void_p()
+        ok = native().lljit_materialization_responsibility_define_materializing_symbols(
+            handle,
+            name_array,
+            raw_flag_array,
+            raw_target_flag_array,
+            len(names),
+            ctypes.byref(error),
+        )
+        if not ok:
+            self._closed = True
+            _raise_native(error, "failed to define delegated materializing symbols")
+
+        self.symbols = self.symbols + names
+        self.symbol_flags.update(symbol_flags)
+
+    def notify_emitted(self) -> None:
+        """Mark this delegated responsibility as emitted."""
+
+        handle = self._require_open()
+        error = ctypes.c_void_p()
+        ok = native().lljit_materialization_responsibility_notify_emitted(handle, ctypes.byref(error))
+        self._closed = True
+        if not ok:
+            _raise_native(error, "failed to emit delegated materialization responsibility")
+
+    def add_emitted_dependency(
+        self,
+        symbols,
+        dependency_jitdylib: "JITDylib",
+        dependency_symbols,
+        *,
+        mangle: bool = True,
+    ) -> None:
+        """Declare emitted-symbol dependencies for this delegated responsibility."""
+
+        handle = self._require_open()
+        symbol_names = tuple(symbols)
+        dependency_symbol_names = tuple(dependency_symbols)
+        if not symbol_names or not dependency_symbol_names:
+            raise ValueError("emitted dependency symbol lists must be non-empty")
+        covered = set(self.symbols)
+        for symbol in symbol_names:
+            if symbol not in covered:
+                raise ValueError(f"emitted dependency symbol is not covered by this delegated responsibility: {symbol}")
+        symbol_array, _symbol_bytes = _native_string_array(symbol_names, name="symbol")
+        dependency_symbol_array, _dependency_symbol_bytes = _native_string_array(
+            dependency_symbol_names,
+            name="dependency_symbol",
+        )
+        error = ctypes.c_void_p()
+        ok = native().lljit_materialization_responsibility_add_emitted_dependency(
+            handle,
+            symbol_array,
+            len(symbol_names),
+            dependency_jitdylib._require_open(),
+            dependency_symbol_array,
+            len(dependency_symbol_names),
+            int(bool(mangle)),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to add delegated materialization emitted dependency")
+
+    def add_emitted_dependency_for_all(
+        self,
+        dependency_jitdylib: "JITDylib",
+        dependency_symbols,
+        *,
+        mangle: bool = True,
+    ) -> None:
+        """Declare emitted dependencies for every symbol covered by this delegated responsibility."""
+
+        self.add_emitted_dependency(
+            self.symbols,
+            dependency_jitdylib,
+            dependency_symbols,
+            mangle=mangle,
+        )
+
+    def fail(self, message: str | None = None) -> None:
+        """Fail this delegated responsibility."""
+
+        if self._closed or not self._handle:
+            return
+        if message is None:
+            native().lljit_materialization_responsibility_fail(self._handle)
+        else:
+            native().lljit_materialization_responsibility_fail_with_message(
+                self._handle,
+                _as_bytes(message, name="message"),
+            )
+        self._closed = True
+
+    def close(self) -> None:
+        """Close the native handle, failing unfinished materialization if necessary."""
+
+        if self._handle:
+            native().lljit_materialization_responsibility_destroy(self._handle)
+            self._handle = None
+        self._closed = True
+
+
 @dataclass(frozen=True)
 class MaterializationContext:
     """Callback context for a native ORC materialization request."""
@@ -290,6 +627,12 @@ class MaterializationContext:
     requested_symbol_flags: dict[str, JITSymbolFlags] = field(default_factory=dict)
     _result: object | None = field(default=None, repr=False, compare=False)
     _jitdylib: object | None = field(default=None, repr=False, compare=False)
+    _child_responsibilities: list[MaterializationResponsibility] = field(
+        default_factory=list,
+        init=False,
+        repr=False,
+        compare=False,
+    )
     _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def _require_active(self) -> object:
@@ -391,6 +734,42 @@ class MaterializationContext:
         symbol_array, _symbol_bytes = _native_string_array(symbol_names, name="symbol")
         native().lljit_materialization_result_defer_symbols(result, symbol_array, len(symbol_names))
 
+    def replace_absolute_symbol(self, name: str, address: int, flags: JITSymbolFlags | None = None) -> None:
+        """Replace one covered symbol with an ORC absolute-symbol materialization unit."""
+
+        symbol = int(address) if flags is None else JITEvaluatedSymbol(int(address), flags)
+        self.replace_absolute_symbols({name: symbol})
+
+    def replace_absolute_symbols(self, symbols) -> None:
+        """Replace covered symbols with a native absolute-symbol materialization unit."""
+
+        result = self._require_active()
+        symbol_map = dict(symbols)
+        if not symbol_map:
+            raise ValueError("replacement symbol map must be non-empty")
+        covered = set(self.symbols)
+        seen: set[str] = set()
+        for symbol_name, symbol in symbol_map.items():
+            if symbol_name not in covered:
+                raise ValueError(f"replacement symbol is not covered by this materialization context: {symbol_name}")
+            if symbol_name in seen:
+                raise ValueError(f"replacement symbol is duplicated: {symbol_name}")
+            seen.add(symbol_name)
+            if isinstance(symbol, JITEvaluatedSymbol):
+                native().lljit_materialization_result_replace_absolute_symbol_with_flags(
+                    result,
+                    _as_bytes(symbol_name, name="name"),
+                    int(symbol.address),
+                    _raw_symbol_flags(symbol.flags),
+                    int(symbol.flags.target_flags),
+                )
+            else:
+                native().lljit_materialization_result_replace_absolute_symbol(
+                    result,
+                    _as_bytes(symbol_name, name="name"),
+                    int(symbol),
+                )
+
     def delegate_absolute_symbol(self, name: str, address: int, flags: JITSymbolFlags | None = None) -> None:
         """Resolve one covered symbol through an ORC delegated responsibility."""
 
@@ -409,6 +788,42 @@ class MaterializationContext:
             if symbol_name not in covered:
                 raise ValueError(f"delegated symbol is not covered by this materialization context: {symbol_name}")
             _delegate_materialization_absolute_symbol(result, symbol_name, symbol)
+
+    def delegate_symbols(self, symbols) -> MaterializationResponsibility:
+        """Delegate covered symbols to an explicit child ``MaterializationResponsibility``."""
+
+        result = self._require_active()
+        symbol_names = tuple(symbols)
+        if not symbol_names:
+            raise ValueError("delegated symbol list must be non-empty")
+        covered = set(self.symbols)
+        for symbol in symbol_names:
+            if symbol not in covered:
+                raise ValueError(f"delegated symbol is not covered by this materialization context: {symbol}")
+        symbol_array, _symbol_bytes = _native_string_array(symbol_names, name="symbol")
+        error = ctypes.c_void_p()
+        handle = native().lljit_materialization_result_delegate_symbols(
+            result,
+            symbol_array,
+            len(symbol_names),
+            ctypes.byref(error),
+        )
+        if not handle:
+            _raise_native(error, "failed to delegate materialization symbols")
+        if self._jitdylib is None:
+            native().lljit_materialization_responsibility_destroy(handle)
+            raise InvalidStateError("materialization context has no owning JITDylib")
+        child = MaterializationResponsibility(
+            handle,
+            symbol_names,
+            tuple(name for name in symbol_names if name in self.requested_symbol_flags),
+            self.initializer_symbol if self.initializer_symbol in symbol_names else None,
+            {name: self.symbol_flags[name] for name in symbol_names if name in self.symbol_flags},
+            {name: self.requested_symbol_flags[name] for name in symbol_names if name in self.requested_symbol_flags},
+            self._jitdylib,
+        )
+        self._child_responsibilities.append(child)
+        return child
 
     def resource_tracker(self) -> "ResourceTracker":
         """Return the ORC ``ResourceTracker`` associated with this responsibility."""
@@ -462,6 +877,22 @@ class MaterializationContext:
             int(bool(mangle)),
         )
 
+    def add_emitted_dependency_for_all(
+        self,
+        dependency_jitdylib: "JITDylib",
+        dependency_symbols,
+        *,
+        mangle: bool = True,
+    ) -> None:
+        """Declare emitted dependencies for every symbol covered by this materialization."""
+
+        self.add_emitted_dependency(
+            self.symbols,
+            dependency_jitdylib,
+            dependency_symbols,
+            mangle=mangle,
+        )
+
     def fail(self, message: str) -> None:
         """Fail the current materialization request with a user-facing message."""
 
@@ -469,6 +900,9 @@ class MaterializationContext:
         native().lljit_materialization_result_set_error(result, _as_bytes(message, name="message"))
 
     def _close(self) -> None:
+        for child in self._child_responsibilities:
+            child.close()
+        self._child_responsibilities.clear()
         object.__setattr__(self, "_closed", True)
 
 
@@ -512,11 +946,420 @@ def _materialization_context_from_result(
     )
 
 
+def _materialization_symbol_names(symbols) -> tuple[str, ...]:
+    if isinstance(symbols, dict):
+        return tuple(symbols.keys())
+    return tuple(symbols)
+
+
+def _materialization_symbol_flags(symbols, default_flags: JITSymbolFlags) -> tuple[tuple[str, JITSymbolFlags], ...]:
+    if not isinstance(symbols, dict):
+        return tuple((name, default_flags) for name in tuple(symbols))
+
+    flags: list[tuple[str, JITSymbolFlags]] = []
+    for name, value in symbols.items():
+        if isinstance(value, JITEvaluatedSymbol):
+            symbol_flags = value.flags
+        elif isinstance(value, JITSymbolFlags):
+            symbol_flags = value
+        else:
+            symbol_flags = default_flags
+        flags.append((name, symbol_flags))
+    return tuple(flags)
+
+
+def _alias_target_name(value) -> str:
+    if isinstance(value, tuple):
+        return value[0]
+    return value
+
+
+def _alias_symbol_flags(aliases, default_flags: JITSymbolFlags) -> tuple[tuple[str, JITSymbolFlags], ...]:
+    flags: list[tuple[str, JITSymbolFlags]] = []
+    for alias, value in dict(aliases).items():
+        if isinstance(value, tuple) and len(value) > 1 and isinstance(value[1], JITSymbolFlags):
+            symbol_flags = value[1]
+        else:
+            symbol_flags = default_flags
+        flags.append((alias, symbol_flags))
+    return tuple(flags)
+
+
+@dataclass(frozen=True)
+class MaterializationUnitInfo:
+    """Static description of a Python-owned materialization unit descriptor."""
+
+    kind: str
+    symbols: tuple[str, ...] = ()
+    symbol_flags: tuple[tuple[str, JITSymbolFlags], ...] = ()
+    source_symbols: tuple[str, ...] = ()
+    unit_name: str | None = None
+    initializer_symbol: str | None = None
+    mangle: bool | None = None
+    materialize_requested_only: bool = False
+    object_name: str | None = None
+    source_jitdylib: str | None = None
+    match_all_symbols: bool = False
+    has_static_symbol_info: bool = True
+
+    def flags_for(self, name: str) -> JITSymbolFlags:
+        """Return declared flags for ``name``."""
+
+        for symbol_name, flags in self.symbol_flags:
+            if symbol_name == name:
+                return flags
+        raise KeyError(f"materialization unit does not declare symbol flags for: {name}")
+
+    def to_dict(self) -> dict[str, object]:
+        """Return a JSON-compatible representation."""
+
+        return {
+            "kind": self.kind,
+            "symbols": list(self.symbols),
+            "symbol_flags": {
+                name: {"raw": _raw_symbol_flags(flags), "target_flags": int(flags.target_flags)}
+                for name, flags in self.symbol_flags
+            },
+            "source_symbols": list(self.source_symbols),
+            "unit_name": self.unit_name,
+            "initializer_symbol": self.initializer_symbol,
+            "mangle": self.mangle,
+            "materialize_requested_only": self.materialize_requested_only,
+            "object_name": self.object_name,
+            "source_jitdylib": self.source_jitdylib,
+            "match_all_symbols": self.match_all_symbols,
+            "has_static_symbol_info": self.has_static_symbol_info,
+        }
+
+
+class MaterializationUnit:
+    """Base class for Python-owned ORC materialization unit descriptors."""
+
+    def describe(self) -> MaterializationUnitInfo:
+        """Return static descriptor metadata known before defining the unit."""
+
+        return MaterializationUnitInfo(kind=self.__class__.__name__)
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        """Define this materialization unit in ``jitdylib``."""
+
+        raise NotImplementedError
+
+
+class CustomMaterializationUnit(MaterializationUnit):
+    """Python callback materialization unit descriptor."""
+
+    def __init__(
+        self,
+        symbols,
+        materialize,
+        *,
+        unit_name: str | None = None,
+        mangle: bool = True,
+        discard=None,
+        materialize_requested_only: bool = False,
+        initializer_symbol: str | None = None,
+    ) -> None:
+        self.symbols = symbols
+        self.materialize = materialize
+        self.unit_name = unit_name
+        self.mangle = mangle
+        self.discard = discard
+        self.materialize_requested_only = materialize_requested_only
+        self.initializer_symbol = initializer_symbol
+
+    def describe(self) -> MaterializationUnitInfo:
+        default_flags = JITSymbolFlags(exported=True, callable=True, absolute=True)
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            symbols=_materialization_symbol_names(self.symbols),
+            symbol_flags=_materialization_symbol_flags(self.symbols, default_flags),
+            unit_name=self.unit_name,
+            initializer_symbol=self.initializer_symbol,
+            mangle=self.mangle,
+            materialize_requested_only=self.materialize_requested_only,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_custom_materialization_unit(
+            self.symbols,
+            self.materialize,
+            unit_name=self.unit_name,
+            mangle=self.mangle,
+            tracker=tracker,
+            discard=self.discard,
+            materialize_requested_only=self.materialize_requested_only,
+            initializer_symbol=self.initializer_symbol,
+        )
+
+
+class LazyAbsoluteSymbolsMaterializationUnit(MaterializationUnit):
+    """Lazy absolute-symbol callback materialization unit descriptor."""
+
+    def __init__(
+        self,
+        symbols,
+        materialize,
+        *,
+        unit_name: str | None = None,
+        exported: bool = True,
+        weak: bool = False,
+        mangle: bool = True,
+        discard=None,
+        with_context: bool = False,
+        materialize_requested_only: bool = False,
+        initializer_symbol: str | None = None,
+    ) -> None:
+        self.symbols = symbols
+        self.materialize = materialize
+        self.unit_name = unit_name
+        self.exported = exported
+        self.weak = weak
+        self.mangle = mangle
+        self.discard = discard
+        self.with_context = with_context
+        self.materialize_requested_only = materialize_requested_only
+        self.initializer_symbol = initializer_symbol
+
+    def describe(self) -> MaterializationUnitInfo:
+        default_flags = JITSymbolFlags(
+            exported=self.exported,
+            weak=self.weak,
+            callable=True,
+            absolute=True,
+        )
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            symbols=_materialization_symbol_names(self.symbols),
+            symbol_flags=_materialization_symbol_flags(self.symbols, default_flags),
+            unit_name=self.unit_name,
+            initializer_symbol=self.initializer_symbol,
+            mangle=self.mangle,
+            materialize_requested_only=self.materialize_requested_only,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_lazy_absolute_symbols(
+            self.symbols,
+            self.materialize,
+            unit_name=self.unit_name,
+            exported=self.exported,
+            weak=self.weak,
+            mangle=self.mangle,
+            tracker=tracker,
+            discard=self.discard,
+            with_context=self.with_context,
+            materialize_requested_only=self.materialize_requested_only,
+            initializer_symbol=self.initializer_symbol,
+        )
+
+
+class BasicIRLayerMaterializationUnit(MaterializationUnit):
+    """Descriptor for LLVM's ``BasicIRLayerMaterializationUnit`` path."""
+
+    def __init__(self, module: "ThreadSafeModule") -> None:
+        self.module = module
+
+    def describe(self) -> MaterializationUnitInfo:
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            has_static_symbol_info=False,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_ir_materialization_unit(self.module, tracker=tracker)
+
+
+class BasicObjectLayerMaterializationUnit(MaterializationUnit):
+    """Descriptor for LLVM's ``BasicObjectLayerMaterializationUnit`` path."""
+
+    def __init__(self, object: bytes | str, *, object_name: str | None = None) -> None:
+        self.object = object
+        self.object_name = object_name
+
+    def describe(self) -> MaterializationUnitInfo:
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            object_name=self.object_name,
+            has_static_symbol_info=False,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_object_materialization_unit(
+            self.object,
+            object_name=self.object_name,
+            tracker=tracker,
+        )
+
+
+class AbsoluteSymbolsMaterializationUnit(MaterializationUnit):
+    """Descriptor for LLVM's ``absoluteSymbols`` materialization unit path."""
+
+    def __init__(self, symbols: dict[str, int | JITEvaluatedSymbol], *, mangle: bool = True) -> None:
+        self.symbols = symbols
+        self.mangle = mangle
+
+    def describe(self) -> MaterializationUnitInfo:
+        default_flags = JITSymbolFlags(exported=True, callable=True, absolute=True)
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            symbols=tuple(self.symbols.keys()),
+            symbol_flags=_materialization_symbol_flags(self.symbols, default_flags),
+            mangle=self.mangle,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_absolute_symbols(
+            self.symbols,
+            mangle=self.mangle,
+            tracker=tracker,
+        )
+
+
+class AliasMaterializationUnit(MaterializationUnit):
+    """Descriptor for LLVM's eager symbol-alias materialization unit path."""
+
+    def __init__(
+        self,
+        aliases,
+        *,
+        exported: bool = True,
+        weak: bool = False,
+        mangle: bool = True,
+    ) -> None:
+        self.aliases = aliases
+        self.exported = exported
+        self.weak = weak
+        self.mangle = mangle
+
+    def describe(self) -> MaterializationUnitInfo:
+        aliases = dict(self.aliases)
+        default_flags = JITSymbolFlags(exported=self.exported, weak=self.weak)
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            symbols=tuple(aliases.keys()),
+            symbol_flags=_alias_symbol_flags(aliases, default_flags),
+            source_symbols=tuple(_alias_target_name(value) for value in aliases.values()),
+            mangle=self.mangle,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_aliases(
+            self.aliases,
+            exported=self.exported,
+            weak=self.weak,
+            mangle=self.mangle,
+            tracker=tracker,
+        )
+
+
+class ReexportsMaterializationUnit(MaterializationUnit):
+    """Descriptor for LLVM's eager cross-JITDylib reexports path."""
+
+    def __init__(
+        self,
+        source: "JITDylib",
+        aliases,
+        *,
+        exported: bool = True,
+        weak: bool = False,
+        mangle: bool = True,
+        match_all_symbols: bool = False,
+    ) -> None:
+        self.source = source
+        self.aliases = aliases
+        self.exported = exported
+        self.weak = weak
+        self.mangle = mangle
+        self.match_all_symbols = match_all_symbols
+
+    def describe(self) -> MaterializationUnitInfo:
+        aliases = dict(self.aliases)
+        default_flags = JITSymbolFlags(exported=self.exported, weak=self.weak)
+        source_name = None
+        if hasattr(self.source, "name"):
+            try:
+                source_name = self.source.name
+            except Exception:
+                source_name = None
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            symbols=tuple(aliases.keys()),
+            symbol_flags=_alias_symbol_flags(aliases, default_flags),
+            source_symbols=tuple(_alias_target_name(value) for value in aliases.values()),
+            source_jitdylib=source_name,
+            mangle=self.mangle,
+            match_all_symbols=self.match_all_symbols,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_reexports(
+            self.source,
+            self.aliases,
+            exported=self.exported,
+            weak=self.weak,
+            mangle=self.mangle,
+            match_all_symbols=self.match_all_symbols,
+            tracker=tracker,
+        )
+
+
+class LazyReexportsMaterializationUnit(MaterializationUnit):
+    """Descriptor for LLVM's lazy cross-JITDylib reexports path."""
+
+    def __init__(
+        self,
+        source: "JITDylib",
+        aliases,
+        call_through_manager: "LocalLazyCallThroughManager",
+        stubs_manager: "LocalIndirectStubsManager",
+        *,
+        exported: bool = True,
+        weak: bool = False,
+        mangle: bool = True,
+    ) -> None:
+        self.source = source
+        self.aliases = aliases
+        self.call_through_manager = call_through_manager
+        self.stubs_manager = stubs_manager
+        self.exported = exported
+        self.weak = weak
+        self.mangle = mangle
+
+    def describe(self) -> MaterializationUnitInfo:
+        aliases = dict(self.aliases)
+        default_flags = JITSymbolFlags(exported=self.exported, weak=self.weak, callable=True, absolute=True)
+        source_name = self.source.name if not self.source.closed else None
+        return MaterializationUnitInfo(
+            kind=self.__class__.__name__,
+            symbols=tuple(aliases.keys()),
+            symbol_flags=_alias_symbol_flags(aliases, default_flags),
+            source_symbols=tuple(_alias_target_name(value) for value in aliases.values()),
+            source_jitdylib=source_name,
+            mangle=self.mangle,
+        )
+
+    def define(self, jitdylib: "JITDylib", tracker: "ResourceTracker | None" = None) -> "ResourceTracker":
+        return jitdylib.define_lazy_reexports(
+            self.source,
+            self.aliases,
+            self.call_through_manager,
+            self.stubs_manager,
+            exported=self.exported,
+            weak=self.weak,
+            mangle=self.mangle,
+            tracker=tracker,
+        )
+
+
 @dataclass(frozen=True)
 class IRManglingOptions:
     """Typed snapshot of ``llvm::orc::IRSymbolMapper::ManglingOptions``."""
 
     emulated_tls: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return {"emulated_tls": self.emulated_tls}
 
     @classmethod
     def _from_native(cls, value: NativeIRManglingOptions) -> "IRManglingOptions":
@@ -1044,6 +1887,9 @@ class ExecutionSession:
         if not handle:
             _raise_native(error, "failed to get ExecutionSession")
         self._handle = ctypes.c_void_p(handle)
+        self._error_reporter_callback = None
+        self._error_reporter_callable = None
+        self._error_reporter_last_error = None
         self._closed = False
 
     @property
@@ -1079,7 +1925,22 @@ class ExecutionSession:
         result = native().lljit_execution_session_dump(self._require_open())
         return _take_string_result(result, "failed to dump ExecutionSession")
 
+    def create_jit_dylib(self, name: str) -> "JITDylib":
+        """Create a JITDylib through ``ExecutionSession::createJITDylib``."""
+
+        error = ctypes.c_void_p()
+        handle = native().lljit_execution_session_create_jitdylib(
+            self._require_open(),
+            _as_bytes(name, name="name"),
+            ctypes.byref(error),
+        )
+        if not handle:
+            _raise_native(error, f"failed to create JITDylib: {name}")
+        return self._jit._wrap_jitdylib_handle(handle)
+
     def create_bare_jit_dylib(self, name: str) -> "JITDylib":
+        """Create a JITDylib without running platform setup hooks."""
+
         error = ctypes.c_void_p()
         handle = native().lljit_execution_session_create_bare_jitdylib(
             self._require_open(),
@@ -1131,7 +1992,44 @@ class ExecutionSession:
             _as_bytes(message, name="message"),
         )
 
-    def register_resource_manager(self, on_remove=None, on_transfer=None) -> "ResourceManager":
+    def set_error_reporter(self, reporter) -> None:
+        if reporter is None:
+            self.clear_error_reporter()
+            return
+
+        def _callback(message, _user_data) -> None:
+            try:
+                reporter(_decode_native_string(message))
+            except Exception as exc:
+                self._error_reporter_last_error = exc
+
+        callback = ErrorReporterCallback(_callback)
+        error = ctypes.c_void_p()
+        ok = native().lljit_execution_session_set_error_reporter(
+            self._require_open(),
+            callback,
+            None,
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to set ExecutionSession error reporter")
+        self._error_reporter_callable = reporter
+        self._error_reporter_callback = callback
+        self._error_reporter_last_error = None
+
+    def clear_error_reporter(self) -> None:
+        error = ctypes.c_void_p()
+        ok = native().lljit_execution_session_clear_error_reporter(
+            self._require_open(),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to clear ExecutionSession error reporter")
+        self._error_reporter_callable = None
+        self._error_reporter_callback = None
+        self._error_reporter_last_error = None
+
+    def register_resource_manager(self, on_remove=None, on_transfer=None, *, with_context: bool = False) -> "ResourceManager":
         if on_remove is None and on_transfer is None:
             raise ValueError("at least one ResourceManager callback is required")
 
@@ -1141,7 +2039,12 @@ class ExecutionSession:
             if on_remove is None:
                 return 1
             try:
-                result = on_remove(_decode_native_string(jitdylib_name), int(resource_key))
+                name = _decode_native_string(jitdylib_name)
+                key = int(resource_key)
+                if with_context:
+                    result = on_remove(ResourceRemoveContext(self, name, key))
+                else:
+                    result = on_remove(name, key)
                 return 0 if result is False else 1
             except Exception as exc:
                 callback_state["last_error"] = exc
@@ -1151,11 +2054,13 @@ class ExecutionSession:
             if on_transfer is None:
                 return
             try:
-                on_transfer(
-                    _decode_native_string(jitdylib_name),
-                    int(destination_resource_key),
-                    int(source_resource_key),
-                )
+                name = _decode_native_string(jitdylib_name)
+                destination_key = int(destination_resource_key)
+                source_key = int(source_resource_key)
+                if with_context:
+                    on_transfer(ResourceTransferContext(self, name, destination_key, source_key))
+                else:
+                    on_transfer(name, destination_key, source_key)
             except Exception as exc:
                 callback_state["last_error"] = exc
 
@@ -1192,6 +2097,9 @@ class ExecutionSession:
         if self._handle:
             native().lljit_execution_session_destroy(self._handle)
             self._handle = ctypes.c_void_p()
+        self._error_reporter_callable = None
+        self._error_reporter_callback = None
+        self._error_reporter_last_error = None
         self._closed = True
 
     def __del__(self) -> None:
@@ -1199,6 +2107,37 @@ class ExecutionSession:
             self.close()
         except Exception:
             pass
+
+
+@dataclass(frozen=True)
+class ResourceRemoveContext:
+    """Context passed to ``ResourceManager`` remove callbacks."""
+
+    execution_session: ExecutionSession
+    jitdylib_name: str
+    resource_key: int
+
+    @property
+    def jitdylib(self) -> "JITDylib | None":
+        """Return the current JITDylib wrapper for this event, if it is still registered."""
+
+        return self.execution_session.get_jit_dylib_by_name(self.jitdylib_name)
+
+
+@dataclass(frozen=True)
+class ResourceTransferContext:
+    """Context passed to ``ResourceManager`` transfer callbacks."""
+
+    execution_session: ExecutionSession
+    jitdylib_name: str
+    destination_resource_key: int
+    source_resource_key: int
+
+    @property
+    def jitdylib(self) -> "JITDylib | None":
+        """Return the current JITDylib wrapper for this event, if it is still registered."""
+
+        return self.execution_session.get_jit_dylib_by_name(self.jitdylib_name)
 
 
 class ResourceManager:
@@ -1296,6 +2235,9 @@ class ResourceTracker:
         ok = native().lljit_resource_tracker_remove(self._require_open(), ctypes.byref(error))
         if not ok:
             _raise_native(error, "failed to remove ResourceTracker resources")
+        self._owner._registered_symbols = [
+            entry for entry in self._owner._registered_symbols if entry.get("tracker") is not self
+        ]
         self._closed = True
 
     def transfer_to(self, target: "ResourceTracker") -> None:
@@ -1307,6 +2249,11 @@ class ResourceTracker:
         )
         if not ok:
             _raise_native(error, "failed to transfer ResourceTracker resources")
+        for entry in self._owner._registered_symbols:
+            if entry.get("tracker") is self:
+                entry["tracker"] = target
+                entry["jitdylib_object"] = target._owner
+                entry["library"] = target._owner.name
         self._closed = True
 
     def close(self) -> None:
@@ -1330,6 +2277,8 @@ class JITDylib:
         self._owner = owner
         self._closed = False
         self._materialization_callbacks = []
+        self._generators: list[DefinitionGenerator] = []
+        self._registered_symbols: list[dict[str, object]] = []
 
     @property
     def name(self) -> str:
@@ -1368,8 +2317,8 @@ class JITDylib:
         *,
         mangle: bool = True,
         tracker: ResourceTracker | None = None,
-    ) -> None:
-        self.define_absolute_symbol_map(symbols, mangle=mangle, tracker=tracker)
+    ) -> ResourceTracker:
+        return self.define_absolute_symbol_map(symbols, mangle=mangle, tracker=tracker)
 
     def define_absolute_symbol_map(
         self,
@@ -1377,7 +2326,7 @@ class JITDylib:
         *,
         mangle: bool = True,
         tracker: ResourceTracker | None = None,
-    ) -> None:
+    ) -> ResourceTracker:
         if not symbols:
             raise ValueError("symbol map is empty")
         if tracker is None:
@@ -1415,6 +2364,19 @@ class JITDylib:
         )
         if not ok:
             _raise_native(error, "failed to define absolute symbol map")
+        for name, address, raw_flag in zip(names, addresses, raw_flags):
+            self._registered_symbols.append(
+                {
+                    "name": name,
+                    "address": int(address),
+                    "library": self.name,
+                    "jitdylib_object": self,
+                    "tracker": tracker,
+                    "exported": JITSymbolFlags.from_raw(raw_flag).exported,
+                    "source": "absolute",
+                }
+            )
+        return tracker
 
     def define_absolute_symbol(
         self,
@@ -1426,14 +2388,13 @@ class JITDylib:
         weak: bool = False,
         mangle: bool = True,
         tracker: ResourceTracker | None = None,
-    ) -> None:
+    ) -> ResourceTracker:
         if flags is not None:
-            self.define_absolute_symbols(
+            return self.define_absolute_symbols(
                 {name: JITEvaluatedSymbol(int(address), flags)},
                 mangle=mangle,
                 tracker=tracker,
             )
-            return
         if tracker is None:
             tracker = self.create_resource_tracker()
         error = ctypes.c_void_p()
@@ -1449,6 +2410,18 @@ class JITDylib:
         )
         if not ok:
             _raise_native(error, "failed to define absolute symbol")
+        self._registered_symbols.append(
+            {
+                "name": name,
+                "address": int(address),
+                "library": self.name,
+                "jitdylib_object": self,
+                "tracker": tracker,
+                "exported": bool(exported),
+                "source": "absolute",
+            }
+        )
+        return tracker
 
     def define_ir_materialization_unit(
         self,
@@ -1504,6 +2477,18 @@ class JITDylib:
         if not ok:
             _raise_native(error, "failed to define BasicObjectLayerMaterializationUnit")
         return tracker
+
+    def define_materialization_unit(
+        self,
+        unit: MaterializationUnit,
+        tracker: ResourceTracker | None = None,
+    ) -> ResourceTracker:
+        """Define a Python-owned materialization unit descriptor."""
+
+        if not isinstance(unit, MaterializationUnit):
+            raise TypeError("unit must be a MaterializationUnit")
+        self._require_open()
+        return unit.define(self, tracker=tracker)
 
     def define_custom_materialization_unit(
         self,
@@ -1598,6 +2583,7 @@ class JITDylib:
         if not ok:
             _raise_native(error, "failed to define custom materialization unit")
         self._materialization_callbacks.append((materialize, callback, discard, discard_callback, tracker))
+        return tracker
 
     def define_lazy_absolute_symbols(
         self,
@@ -1747,6 +2733,7 @@ class JITDylib:
         if not ok:
             _raise_native(error, "failed to define lazy absolute symbols")
         self._materialization_callbacks.append((materialize, callback, discard, discard_callback, tracker))
+        return tracker
 
     def define_alias(
         self,
@@ -1758,10 +2745,9 @@ class JITDylib:
         weak: bool = False,
         mangle: bool = True,
         tracker: ResourceTracker | None = None,
-    ) -> None:
+    ) -> ResourceTracker:
         if flags is not None:
-            self.define_aliases({alias: (aliasee, flags)}, mangle=mangle, tracker=tracker)
-            return
+            return self.define_aliases({alias: (aliasee, flags)}, mangle=mangle, tracker=tracker)
         if tracker is None:
             tracker = self.create_resource_tracker()
         error = ctypes.c_void_p()
@@ -1777,6 +2763,7 @@ class JITDylib:
         )
         if not ok:
             _raise_native(error, f"failed to define alias {alias} -> {aliasee}")
+        return tracker
 
     def define_aliases(
         self,
@@ -1786,7 +2773,7 @@ class JITDylib:
         weak: bool = False,
         mangle: bool = True,
         tracker: ResourceTracker | None = None,
-    ) -> None:
+    ) -> ResourceTracker:
         if tracker is None:
             tracker = self.create_resource_tracker()
         if any(isinstance(value, tuple) for value in aliases.values()):
@@ -1808,7 +2795,7 @@ class JITDylib:
             )
             if not ok:
                 _raise_native(error, "failed to define aliases")
-            return
+            return tracker
         alias_array, aliasee_array, alias_bytes, _aliasee_bytes = _native_alias_arrays(aliases)
         error = ctypes.c_void_p()
         ok = native().lljit_jitdylib_define_aliases(
@@ -1824,6 +2811,7 @@ class JITDylib:
         )
         if not ok:
             _raise_native(error, "failed to define aliases")
+        return tracker
 
     def define_reexport(
         self,
@@ -1837,16 +2825,15 @@ class JITDylib:
         mangle: bool = True,
         match_all_symbols: bool = False,
         tracker: ResourceTracker | None = None,
-    ) -> None:
+    ) -> ResourceTracker:
         if flags is not None:
-            self.define_reexports(
+            return self.define_reexports(
                 source,
                 {alias: (aliasee, flags)},
                 mangle=mangle,
                 match_all_symbols=match_all_symbols,
                 tracker=tracker,
             )
-            return
         if tracker is None:
             tracker = self.create_resource_tracker()
         error = ctypes.c_void_p()
@@ -1864,6 +2851,7 @@ class JITDylib:
         )
         if not ok:
             _raise_native(error, f"failed to define reexport {alias} -> {aliasee}")
+        return tracker
 
     def define_reexports(
         self,
@@ -1875,7 +2863,7 @@ class JITDylib:
         mangle: bool = True,
         match_all_symbols: bool = False,
         tracker: ResourceTracker | None = None,
-    ) -> None:
+    ) -> ResourceTracker:
         if tracker is None:
             tracker = self.create_resource_tracker()
         if any(isinstance(value, tuple) for value in aliases.values()):
@@ -1899,7 +2887,7 @@ class JITDylib:
             )
             if not ok:
                 _raise_native(error, "failed to define reexports")
-            return
+            return tracker
         alias_array, aliasee_array, alias_bytes, _aliasee_bytes = _native_alias_arrays(aliases)
         error = ctypes.c_void_p()
         ok = native().lljit_jitdylib_define_reexports(
@@ -1917,9 +2905,49 @@ class JITDylib:
         )
         if not ok:
             _raise_native(error, "failed to define reexports")
+        return tracker
+
+    def define_lazy_reexports(
+        self,
+        source: "JITDylib",
+        aliases,
+        call_through_manager: "LocalLazyCallThroughManager",
+        stubs_manager: "LocalIndirectStubsManager",
+        *,
+        exported: bool = True,
+        weak: bool = False,
+        mangle: bool = True,
+        tracker: ResourceTracker | None = None,
+    ) -> ResourceTracker:
+        if tracker is None:
+            tracker = self.create_resource_tracker()
+        default_flags = JITSymbolFlags(exported=exported, weak=weak, callable=True, absolute=True)
+        alias_array, aliasee_array, raw_flag_array, raw_target_flag_array, alias_bytes, _aliasee_bytes = (
+            _native_alias_arrays_with_flags(dict(aliases), default_flags)
+        )
+        error = ctypes.c_void_p()
+        ok = native().lljit_jitdylib_define_lazy_reexports_with_flags(
+            self._require_open(),
+            source._require_open(),
+            call_through_manager._require_open(),
+            stubs_manager._require_open(),
+            alias_array,
+            aliasee_array,
+            raw_flag_array,
+            raw_target_flag_array,
+            len(alias_bytes),
+            int(bool(mangle)),
+            tracker._require_open(),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to define lazy reexports")
+        tracker._lazy_reexports_keepalive = (call_through_manager, stubs_manager)
+        return tracker
 
     def add_generator(self, generator):
         generator.attach(self)
+        self._generators.append(generator)
         return generator
 
     def remove_generator(self, generator) -> None:
@@ -2030,10 +3058,22 @@ class JITDylib:
         self._owner.deinitialize(self)
 
     def close(self) -> None:
+        self._close_generators(remove_native=True)
         if self._handle:
             native().lljit_jitdylib_destroy(self._handle)
             self._handle = ctypes.c_void_p()
         self._closed = True
+
+    def _close_generators(self, *, remove_native: bool) -> None:
+        for generator in list(self._generators):
+            if remove_native and not generator.closed:
+                try:
+                    generator.remove()
+                    continue
+                except Exception:
+                    pass
+            generator.close()
+        self._generators.clear()
 
     def __del__(self) -> None:
         try:
@@ -2087,6 +3127,257 @@ class IRCompiler:
             self.close()
         except Exception:
             pass
+
+
+class LocalIndirectStubsManager:
+    """Owning wrapper for LLVM's local ``IndirectStubsManager`` implementation."""
+
+    def __init__(self, target_triple: str | None = None) -> None:
+        error = ctypes.c_void_p()
+        handle = native().lljit_local_indirect_stubs_manager_create(
+            _as_optional_bytes(target_triple, name="target_triple"),
+            ctypes.byref(error),
+        )
+        if not handle:
+            _raise_native(error, "failed to create local IndirectStubsManager")
+        self._handle = ctypes.c_void_p(handle)
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed or not self._handle or bool(native().lljit_indirect_stubs_manager_is_closed(self._handle))
+
+    def _require_open(self) -> ctypes.c_void_p:
+        if self.closed:
+            raise InvalidStateError("LocalIndirectStubsManager is closed")
+        return self._handle
+
+    def create_stub(
+        self,
+        name: str,
+        address: int,
+        flags: JITSymbolFlags | None = None,
+    ) -> None:
+        """Create one indirect stub pointing at ``address``."""
+
+        symbol_flags = flags if flags is not None else JITSymbolFlags(exported=True, callable=True)
+        error = ctypes.c_void_p()
+        ok = native().lljit_indirect_stubs_manager_create_stub(
+            self._require_open(),
+            _as_bytes(name, name="name"),
+            int(address),
+            _raw_symbol_flags(symbol_flags),
+            int(symbol_flags.target_flags),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to create indirect stub")
+
+    def create_stubs(self, stubs: dict[str, int | JITEvaluatedSymbol]) -> None:
+        """Create a batch of indirect stubs from names to addresses/symbols."""
+
+        if not stubs:
+            raise ValueError("stub map is empty")
+        names = tuple(stubs)
+        name_bytes = [_as_bytes(name, name="name") for name in names]
+        name_array = (ctypes.c_char_p * len(name_bytes))(*name_bytes)
+        addresses: list[int] = []
+        raw_flags: list[int] = []
+        raw_target_flags: list[int] = []
+        for symbol in stubs.values():
+            if isinstance(symbol, JITEvaluatedSymbol):
+                addresses.append(int(symbol.address))
+                raw_flags.append(_raw_symbol_flags(symbol.flags))
+                raw_target_flags.append(int(symbol.flags.target_flags))
+            else:
+                addresses.append(int(symbol))
+                raw_flags.append(_raw_symbol_flags(JITSymbolFlags(exported=True, callable=True)))
+                raw_target_flags.append(0)
+        address_array = (ctypes.c_uint64 * len(addresses))(*addresses)
+        raw_flag_array = (ctypes.c_uint32 * len(raw_flags))(*raw_flags)
+        raw_target_flag_array = (ctypes.c_uint32 * len(raw_target_flags))(*raw_target_flags)
+        error = ctypes.c_void_p()
+        ok = native().lljit_indirect_stubs_manager_create_stubs(
+            self._require_open(),
+            name_array,
+            address_array,
+            raw_flag_array,
+            raw_target_flag_array,
+            len(name_bytes),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to create indirect stubs")
+
+    def find_stub(self, name: str, *, exported_stubs_only: bool = True) -> JITEvaluatedSymbol:
+        """Return the callable stub symbol for ``name``."""
+
+        result = native().lljit_indirect_stubs_manager_find_stub(
+            self._require_open(),
+            _as_bytes(name, name="name"),
+            int(bool(exported_stubs_only)),
+        )
+        return _symbol_from_native_result(result, name)
+
+    def find_pointer(self, name: str) -> JITEvaluatedSymbol:
+        """Return the implementation-pointer symbol for ``name``."""
+
+        result = native().lljit_indirect_stubs_manager_find_pointer(
+            self._require_open(),
+            _as_bytes(name, name="name"),
+        )
+        return _symbol_from_native_result(result, name)
+
+    def update_pointer(self, name: str, address: int) -> None:
+        """Update ``name`` to dispatch to a new implementation address."""
+
+        error = ctypes.c_void_p()
+        ok = native().lljit_indirect_stubs_manager_update_pointer(
+            self._require_open(),
+            _as_bytes(name, name="name"),
+            int(address),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to update indirect stub pointer")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        if self._handle:
+            native().lljit_indirect_stubs_manager_destroy(self._handle)
+            self._handle = ctypes.c_void_p()
+        self._closed = True
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+class LocalLazyCallThroughManager:
+    """Owning wrapper for LLVM's local ``LazyCallThroughManager``."""
+
+    def __init__(self, owner: "LLJIT", error_handler_address: int = 0) -> None:
+        owner._require_open()
+        error = ctypes.c_void_p()
+        handle = native().lljit_local_lazy_call_through_manager_create(
+            owner._handle,
+            int(error_handler_address),
+            ctypes.byref(error),
+        )
+        if not handle:
+            _raise_native(error, "failed to create local LazyCallThroughManager")
+        self._handle = ctypes.c_void_p(handle)
+        self._owner = owner
+        self._closed = False
+        self._notify_resolved_callbacks = []
+
+    @property
+    def closed(self) -> bool:
+        return (
+            self._closed
+            or not self._handle
+            or self._owner.closed
+            or bool(native().lljit_lazy_call_through_manager_is_closed(self._handle))
+        )
+
+    @property
+    def last_resolved_address(self) -> int:
+        if self.closed:
+            return 0
+        return int(native().lljit_lazy_call_through_manager_last_resolved_address(self._handle))
+
+    def _require_open(self) -> ctypes.c_void_p:
+        if self.closed:
+            raise InvalidStateError("LocalLazyCallThroughManager is closed")
+        self._owner._require_open()
+        return self._handle
+
+    def get_trampoline(
+        self,
+        source_jitdylib: JITDylib,
+        symbol: str,
+        *,
+        mangle: bool = True,
+        notify_resolved=None,
+    ) -> int:
+        """Return a call-through trampoline for ``symbol`` in ``source_jitdylib``."""
+
+        source_jitdylib._require_open()
+        if notify_resolved is None:
+            result = native().lljit_lazy_call_through_manager_get_trampoline(
+                self._require_open(),
+                source_jitdylib._handle,
+                _as_bytes(symbol, name="symbol"),
+                int(bool(mangle)),
+            )
+        else:
+            def _callback(resolved_address, output, _user_data) -> int:
+                try:
+                    callback_result = notify_resolved(int(resolved_address))
+                    if callback_result is False:
+                        native().lljit_transform_output_set_error(
+                            output,
+                            b"LazyCallThroughManager notify-resolved callback returned False",
+                        )
+                        return 0
+                    return 1
+                except Exception as exc:
+                    message = str(exc) or exc.__class__.__name__
+                    native().lljit_transform_output_set_error(output, _as_bytes(message, name="error"))
+                    return 0
+
+            callback = LazyCallThroughNotifyResolvedCallback(_callback)
+            self._notify_resolved_callbacks.append((notify_resolved, callback))
+            result = native().lljit_lazy_call_through_manager_get_trampoline_with_notify(
+                self._require_open(),
+                source_jitdylib._handle,
+                _as_bytes(symbol, name="symbol"),
+                int(bool(mangle)),
+                callback,
+                None,
+            )
+        if not result.ok:
+            message, kind = take_error(result.error)
+            raise exception_type_for_error_kind(kind, LLVMError)(message or "failed to get call-through trampoline")
+        return int(result.value)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        if self._handle:
+            native().lljit_lazy_call_through_manager_destroy(self._handle)
+            self._handle = ctypes.c_void_p()
+        self._notify_resolved_callbacks.clear()
+        self._closed = True
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+@dataclass(frozen=True)
+class IRLayerInfo:
+    """Stable diagnostic snapshot of an LLJIT-owned IR layer."""
+
+    kind: str
+    clone_to_new_context_on_emit: bool
+    compiler_kind: str | None = None
+    compiler_mangling_options: IRManglingOptions | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "clone_to_new_context_on_emit": self.clone_to_new_context_on_emit,
+            "compiler_kind": self.compiler_kind,
+            "compiler_mangling_options": (
+                None if self.compiler_mangling_options is None else self.compiler_mangling_options.to_dict()
+            ),
+        }
 
 
 class IRLayer:
@@ -2172,6 +3463,26 @@ class IRLayer:
             _raise_native(error, "failed to get IRCompileLayer compiler")
         return IRCompiler(handle, self._owner)
 
+    def describe(self) -> IRLayerInfo:
+        """Return a stable diagnostic snapshot for this borrowed IR layer."""
+
+        kind = self.kind
+        compiler_kind = None
+        compiler_mangling_options = None
+        if kind == "IRCompileLayer":
+            compiler = self.compiler
+            try:
+                compiler_kind = compiler.kind
+                compiler_mangling_options = compiler.mangling_options
+            finally:
+                compiler.close()
+        return IRLayerInfo(
+            kind=kind,
+            clone_to_new_context_on_emit=self.clone_to_new_context_on_emit,
+            compiler_kind=compiler_kind,
+            compiler_mangling_options=compiler_mangling_options,
+        )
+
     def _require_open(self) -> ctypes.c_void_p:
         if self.closed:
             raise InvalidStateError("IRLayer is closed")
@@ -2246,6 +3557,53 @@ class ObjectLinkingLayerPlugin:
             pass
 
 
+@dataclass(frozen=True)
+class ObjectLayerPluginCapabilities:
+    """Capability report for built-in object-linking-layer plugin creation."""
+
+    is_object_linking_layer: bool
+    supports_eh_frame_registration: bool
+    supports_unwind_info_registration: bool
+    eh_frame_message: str = ""
+    unwind_info_message: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "is_object_linking_layer": self.is_object_linking_layer,
+            "supports_eh_frame_registration": self.supports_eh_frame_registration,
+            "supports_unwind_info_registration": self.supports_unwind_info_registration,
+            "eh_frame_message": self.eh_frame_message,
+            "unwind_info_message": self.unwind_info_message,
+        }
+
+    @classmethod
+    def _from_json(cls, payload: str) -> "ObjectLayerPluginCapabilities":
+        value = json.loads(payload)
+        return cls(
+            is_object_linking_layer=bool(value.get("is_object_linking_layer", False)),
+            supports_eh_frame_registration=bool(value.get("supports_eh_frame_registration", False)),
+            supports_unwind_info_registration=bool(value.get("supports_unwind_info_registration", False)),
+            eh_frame_message=str(value.get("eh_frame_message", "")),
+            unwind_info_message=str(value.get("unwind_info_message", "")),
+        )
+
+
+@dataclass(frozen=True)
+class ObjectLayerInfo:
+    """Stable diagnostic snapshot of an LLJIT-owned object layer."""
+
+    kind: str
+    is_jitlink: bool
+    plugin_capabilities: ObjectLayerPluginCapabilities
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "is_jitlink": self.is_jitlink,
+            "plugin_capabilities": self.plugin_capabilities.to_dict(),
+        }
+
+
 class ObjectLayer:
     """Borrowed native ``llvm::orc::ObjectLayer`` handle owned by ``LLJIT``."""
 
@@ -2271,6 +3629,20 @@ class ObjectLayer:
     @property
     def is_jitlink(self) -> bool:
         return bool(native().lljit_object_layer_is_jitlink(self._require_open()))
+
+    def plugin_capabilities(self) -> ObjectLayerPluginCapabilities:
+        result = native().lljit_object_layer_plugin_capabilities(self._require_open())
+        payload = _take_string_result(result, "failed to query ObjectLayer plugin capabilities")
+        return ObjectLayerPluginCapabilities._from_json(payload)
+
+    def describe(self) -> ObjectLayerInfo:
+        """Return a stable diagnostic snapshot for this borrowed object layer."""
+
+        return ObjectLayerInfo(
+            kind=self.kind,
+            is_jitlink=self.is_jitlink,
+            plugin_capabilities=self.plugin_capabilities(),
+        )
 
     def set_override_object_flags_with_responsibility_flags(self, enabled: bool) -> None:
         error = ctypes.c_void_p()
@@ -2447,6 +3819,7 @@ class LLJIT:
                     native().lljit_jitdylib_destroy(jd._handle)
                 jd._closed = True
                 jd._handle = ctypes.c_void_p()
+                jd._close_generators(remove_native=False)
 
     def remove_jit_dylib(self, jd: JITDylib) -> None:
         self.execution_session.remove_jit_dylib(jd)
@@ -2534,6 +3907,19 @@ class LLJIT:
             _raise_native(error, "failed to add ThreadSafeModule")
         return tracker
 
+    def _add_lazy_ir_module(self, jd: JITDylib, module: ThreadSafeModule) -> None:
+        self._require_open()
+        jd._require_open()
+        module._require_unconsumed()
+        error = ctypes.c_void_p()
+        ok = native().lljit_lazy_jitdylib_add_thread_safe_module(
+            jd._handle,
+            module._handle,
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, "failed to add lazy ThreadSafeModule")
+
     def define_ir_materialization_unit(
         self,
         jd: JITDylib,
@@ -2555,6 +3941,16 @@ class LLJIT:
         self._require_open()
         jd._require_open()
         return jd.define_object_materialization_unit(object, object_name=object_name, tracker=tracker)
+
+    def define_materialization_unit(
+        self,
+        jd: JITDylib,
+        unit: MaterializationUnit,
+        tracker: ResourceTracker | None = None,
+    ) -> ResourceTracker:
+        self._require_open()
+        jd._require_open()
+        return jd.define_materialization_unit(unit, tracker=tracker)
 
     def add_object_file(
         self,
@@ -2607,6 +4003,14 @@ class LLJIT:
             )
         if not ok:
             _raise_native(error, "failed to link static library")
+
+    def create_local_lazy_call_through_manager(
+        self,
+        error_handler_address: int = 0,
+    ) -> LocalLazyCallThroughManager:
+        """Create a local lazy call-through manager tied to this engine's session."""
+
+        return LocalLazyCallThroughManager(self, error_handler_address)
 
     def set_object_transform(self, transform) -> None:
         self._require_open()
@@ -2894,16 +4298,10 @@ class LLJIT:
             raise ValueError(f"unknown symbol state: {state}") from None
 
     def _symbol_lookup_flags_value(self, flags: str) -> int:
-        try:
-            return _SYMBOL_LOOKUP_FLAGS[flags]
-        except KeyError:
-            raise ValueError(f"unknown symbol lookup flags: {flags}") from None
+        return _symbol_lookup_flags_value(flags)
 
     def _jitdylib_lookup_flags_value(self, flags: str) -> int:
-        try:
-            return _JITDYLIB_LOOKUP_FLAGS[flags]
-        except KeyError:
-            raise ValueError(f"unknown JITDylib lookup flags: {flags}") from None
+        return _jitdylib_lookup_flags_value(flags)
 
     def _search_order_handles(self, order: list[JITDylib]):
         handles = (ctypes.c_void_p * len(order))()
@@ -2936,16 +4334,19 @@ class LLJIT:
         for tracker in self._trackers:
             tracker.close()
         self._trackers.clear()
-        for jd in self._jitdylibs:
+        jitdylibs = list(self._jitdylibs)
+        for jd in jitdylibs:
             jd._closed = True
             if jd._handle:
                 native().lljit_jitdylib_destroy(jd._handle)
                 jd._handle = ctypes.c_void_p()
-        self._jitdylibs.clear()
         self._ir_layer_notify_callbacks.clear()
         if self._handle:
             native().lljit_engine_destroy(self._handle)
             self._handle = ctypes.c_void_p()
+        for jd in jitdylibs:
+            jd._close_generators(remove_native=False)
+        self._jitdylibs.clear()
         self._closed = True
 
     def __del__(self) -> None:
@@ -2955,61 +4356,272 @@ class LLJIT:
             pass
 
 
+class LLLazyJIT(LLJIT):
+    """Low-level ORC ``LLLazyJIT`` wrapper."""
+
+    def add_lazy_ir_module(self, jd: JITDylib, module: ThreadSafeModule) -> None:
+        """Add a ``ThreadSafeModule`` through LLVM's ``LLLazyJIT::addLazyIRModule`` path."""
+
+        self._add_lazy_ir_module(jd, module)
+
+    def add_lazy_ir(self, jd: JITDylib, ir: str | bytes, *, source_name: str = "<lljit-lazy-ir>") -> None:
+        """Parse and add LLVM IR lazily to ``jd``."""
+
+        self._require_open()
+        jd._require_open()
+        error = ctypes.c_void_p()
+        ok = native().lljit_lazy_engine_add_ir_to_jitdylib(
+            self._handle,
+            _as_bytes(jd.name, name="jitdylib"),
+            _as_bytes(source_name, name="source_name"),
+            _as_bytes(ir, name="ir"),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, f"failed to add lazy IR to JITDylib: {jd.name}")
+
+    def add_lazy_bitcode(self, jd: JITDylib, bitcode: bytes, *, source_name: str = "<lljit-lazy-bitcode>") -> None:
+        """Parse and add LLVM bitcode lazily to ``jd``."""
+
+        self._require_open()
+        jd._require_open()
+        bitcode_bytes = _as_bytes(bitcode, name="bitcode")
+        error = ctypes.c_void_p()
+        ok = native().lljit_lazy_engine_add_bitcode_to_jitdylib(
+            self._handle,
+            _as_bytes(jd.name, name="jitdylib"),
+            _as_bytes(source_name, name="source_name"),
+            bitcode_bytes,
+            len(bitcode_bytes),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, f"failed to add lazy bitcode to JITDylib: {jd.name}")
+
+
+@dataclass(frozen=True)
+class LLJITNotifyCreatedInfo:
+    """Read-only snapshot passed to ``LLJITBuilder`` notify-created callbacks."""
+
+    target_triple: str
+    data_layout: DataLayout
+    main_jitdylib_name: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "target_triple": self.target_triple,
+            "data_layout": str(self.data_layout),
+            "main_jitdylib_name": self.main_jitdylib_name,
+        }
+
+
+@dataclass(frozen=True)
+class LLJITBuilderInfo:
+    """Stable diagnostic snapshot of an ``LLJITBuilder`` configuration."""
+
+    target_triple: str | None = None
+    data_layout: str | None = None
+    cpu: str | None = None
+    features: str | None = None
+    codegen_opt_level: int | None = None
+    use_jitlink: bool | None = None
+    link_process_symbols_by_default: bool | None = None
+    num_compile_threads: int | None = None
+    support_concurrent_compilation: bool | None = None
+    platform_setup: str = "default"
+    compile_function_creator: str = "default"
+    pre_platform_eh_frame_registration_plugin: bool = False
+    pre_platform_unwind_info_registration_plugin: bool = False
+    process_symbols_jitdylib_setup: str = "default"
+    lazy_compile_failure_addr: int | None = None
+    lazy_partition_function: str = "default"
+    has_jit_target_machine_builder: bool = False
+    has_object_cache: bool = False
+    has_ir_transform: bool = False
+    has_object_transform: bool = False
+    has_notify_created_callback: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "target_triple": self.target_triple,
+            "data_layout": self.data_layout,
+            "cpu": self.cpu,
+            "features": self.features,
+            "codegen_opt_level": self.codegen_opt_level,
+            "use_jitlink": self.use_jitlink,
+            "link_process_symbols_by_default": self.link_process_symbols_by_default,
+            "num_compile_threads": self.num_compile_threads,
+            "support_concurrent_compilation": self.support_concurrent_compilation,
+            "platform_setup": self.platform_setup,
+            "compile_function_creator": self.compile_function_creator,
+            "pre_platform_eh_frame_registration_plugin": self.pre_platform_eh_frame_registration_plugin,
+            "pre_platform_unwind_info_registration_plugin": self.pre_platform_unwind_info_registration_plugin,
+            "process_symbols_jitdylib_setup": self.process_symbols_jitdylib_setup,
+            "lazy_compile_failure_addr": self.lazy_compile_failure_addr,
+            "lazy_partition_function": self.lazy_partition_function,
+            "has_jit_target_machine_builder": self.has_jit_target_machine_builder,
+            "has_object_cache": self.has_object_cache,
+            "has_ir_transform": self.has_ir_transform,
+            "has_object_transform": self.has_object_transform,
+            "has_notify_created_callback": self.has_notify_created_callback,
+        }
+
+
 class LLJITBuilder:
     """Builder for low-level ORC LLJIT wrappers."""
 
     def __init__(self) -> None:
         self._target_triple: str | None = None
+        self._data_layout: str | None = None
         self._cpu: str | None = None
         self._features: str | None = None
         self._opt_level: int | None = None
         self._use_jitlink: bool | None = None
-        self._process_symbols: bool = False
+        self._process_symbols: bool | None = None
         self._num_compile_threads: int | None = None
         self._support_concurrent_compilation: bool | None = None
+        self._platform_setup: str = "default"
+        self._compile_function_creator: str = "default"
+        self._pre_platform_eh_frame_registration_plugin = False
+        self._pre_platform_unwind_info_registration_plugin = False
+        self._process_symbols_jitdylib_setup = "default"
+        self._lazy_compile_failure_addr: int | None = None
+        self._lazy_partition_function: str = "default"
         self._jtmb: JITTargetMachineBuilder | None = None
         self._object_cache = None
         self._ir_transform = None
         self._object_transform = None
+        self._notify_created = None
 
-    def set_target_triple(self, triple: str) -> None:
+    def set_target_triple(self, triple: str) -> "LLJITBuilder":
         self._target_triple = triple
+        return self
 
-    def set_cpu(self, cpu: str) -> None:
+    def set_data_layout(self, data_layout: str | DataLayout | None) -> "LLJITBuilder":
+        self._data_layout = None if data_layout is None else str(data_layout)
+        return self
+
+    def set_cpu(self, cpu: str) -> "LLJITBuilder":
         self._cpu = cpu
+        return self
 
-    def set_features(self, features: str) -> None:
+    def set_features(self, features: str) -> "LLJITBuilder":
         self._features = features
+        return self
 
-    def set_codegen_opt_level(self, opt_level: int) -> None:
+    def set_codegen_opt_level(self, opt_level: int) -> "LLJITBuilder":
         self._opt_level = int(opt_level)
+        return self
 
-    def set_jit_link_enabled(self, enabled: bool) -> None:
+    def set_jit_link_enabled(self, enabled: bool) -> "LLJITBuilder":
         self._use_jitlink = enabled
+        return self
 
-    def set_link_process_symbols_by_default(self, enabled: bool) -> None:
+    def set_link_process_symbols_by_default(self, enabled: bool) -> "LLJITBuilder":
         self._process_symbols = bool(enabled)
+        return self
 
-    def set_num_compile_threads(self, count: int) -> None:
+    def set_process_symbols_jitdylib_setup(self, setup: str | None) -> "LLJITBuilder":
+        """Select ProcessSymbols JITDylib setup policy: ``default`` or ``disabled``."""
+
+        if setup is None:
+            self._process_symbols_jitdylib_setup = "default"
+            return self
+        _enum_value(_PROCESS_SYMBOLS_JITDYLIB_SETUP, setup, name="process_symbols_jitdylib_setup")
+        self._process_symbols_jitdylib_setup = setup
+        return self
+
+    def set_num_compile_threads(self, count: int) -> "LLJITBuilder":
         count = int(count)
         if count < 0:
             raise ValueError("compile thread count must be non-negative")
         self._num_compile_threads = count
+        return self
 
-    def set_support_concurrent_compilation(self, enabled: bool | None) -> None:
+    def set_support_concurrent_compilation(self, enabled: bool | None) -> "LLJITBuilder":
         self._support_concurrent_compilation = None if enabled is None else bool(enabled)
+        return self
 
-    def set_jit_target_machine_builder(self, jtmb: "JITTargetMachineBuilder") -> None:
+    def set_platform_setup(self, setup: str | None) -> "LLJITBuilder":
+        """Select LLJIT platform setup policy: ``default``, ``generic``, or ``inactive``."""
+
+        if setup is None:
+            self._platform_setup = "default"
+            return self
+        _enum_value(_PLATFORM_SETUP, setup, name="platform_setup")
+        self._platform_setup = setup
+        return self
+
+    def set_jit_target_machine_builder(self, jtmb: "JITTargetMachineBuilder") -> "LLJITBuilder":
         self._jtmb = jtmb
+        return self
 
-    def set_object_cache(self, cache) -> None:
+    def set_compile_function_creator(self, creator: str | None) -> "LLJITBuilder":
+        """Select LLVM's compile-function creator policy: ``default``, ``simple``, or ``concurrent``."""
+
+        if creator is None:
+            self._compile_function_creator = "default"
+            return self
+        _enum_value(_COMPILE_FUNCTION_CREATOR, creator, name="compile_function_creator")
+        self._compile_function_creator = creator
+        return self
+
+    def set_pre_platform_object_linking_plugins(
+        self,
+        *,
+        eh_frame_registration: bool = False,
+        unwind_info_registration: bool = False,
+    ) -> "LLJITBuilder":
+        """Install selected object-linking plugins before LLVM platform setup runs."""
+
+        self._pre_platform_eh_frame_registration_plugin = bool(eh_frame_registration)
+        self._pre_platform_unwind_info_registration_plugin = bool(unwind_info_registration)
+        return self
+
+    def set_object_cache(self, cache) -> "LLJITBuilder":
         self._object_cache = cache
+        return self
 
-    def set_ir_transform(self, transform) -> None:
+    def set_ir_transform(self, transform) -> "LLJITBuilder":
         self._ir_transform = transform
+        return self
 
-    def set_object_transform(self, transform) -> None:
+    def set_object_transform(self, transform) -> "LLJITBuilder":
         self._object_transform = transform
+        return self
+
+    def set_notify_created(self, callback) -> "LLJITBuilder":
+        """Register a read-only callback invoked after native ``LLJIT`` creation."""
+
+        self._notify_created = callback
+        return self
+
+    def describe(self) -> LLJITBuilderInfo:
+        """Return a stable diagnostic snapshot of the pending builder configuration."""
+
+        return LLJITBuilderInfo(
+            target_triple=self._target_triple,
+            data_layout=self._data_layout,
+            cpu=self._cpu,
+            features=self._features,
+            codegen_opt_level=self._opt_level,
+            use_jitlink=self._use_jitlink,
+            link_process_symbols_by_default=self._process_symbols,
+            num_compile_threads=self._num_compile_threads,
+            support_concurrent_compilation=self._support_concurrent_compilation,
+            platform_setup=self._platform_setup,
+            compile_function_creator=self._compile_function_creator,
+            pre_platform_eh_frame_registration_plugin=self._pre_platform_eh_frame_registration_plugin,
+            pre_platform_unwind_info_registration_plugin=self._pre_platform_unwind_info_registration_plugin,
+            process_symbols_jitdylib_setup=self._process_symbols_jitdylib_setup,
+            lazy_compile_failure_addr=self._lazy_compile_failure_addr,
+            lazy_partition_function=self._lazy_partition_function,
+            has_jit_target_machine_builder=self._jtmb is not None,
+            has_object_cache=self._object_cache is not None,
+            has_ir_transform=self._ir_transform is not None,
+            has_object_transform=self._object_transform is not None,
+            has_notify_created_callback=self._notify_created is not None,
+        )
 
     def _object_cache_callbacks(self):
         cache = self._object_cache
@@ -3050,26 +4662,72 @@ class LLJITBuilder:
 
         return ObjectCacheGetCallback(_get), ObjectCacheNotifyCallback(_notify)
 
-    def create(self) -> LLJIT:
-        native_options = EngineOptions(
+    def _notify_created_callback(self):
+        notify_created = self._notify_created
+        if notify_created is None:
+            return None
+
+        def _notify(target_triple, data_layout, main_jitdylib_name, output, _user_data) -> int:
+            try:
+                info = LLJITNotifyCreatedInfo(
+                    target_triple=_decode_native_string(target_triple),
+                    data_layout=DataLayout(_decode_native_string(data_layout)),
+                    main_jitdylib_name=_decode_native_string(main_jitdylib_name),
+                )
+                result = notify_created(info)
+                if result is False:
+                    native().lljit_transform_output_set_error(
+                        output,
+                        b"LLJIT notify-created callback returned False",
+                    )
+                    return 0
+                return 1
+            except Exception as exc:
+                message = str(exc) or exc.__class__.__name__
+                native().lljit_transform_output_set_error(output, _as_bytes(message, name="error"))
+                return 0
+
+        return NotifyCreatedCallback(_notify)
+
+    def _native_options(self) -> EngineOptions:
+        return EngineOptions(
             _as_optional_bytes(self._target_triple, name="target_triple"),
+            _as_optional_bytes(self._data_layout, name="data_layout"),
             _as_optional_bytes(self._cpu, name="cpu"),
             _as_optional_bytes(self._features, name="features"),
             -1 if self._opt_level is None else int(self._opt_level),
             -1 if self._use_jitlink is None else int(bool(self._use_jitlink)),
-            int(bool(self._process_symbols)),
+            -1 if self._process_symbols is None else int(bool(self._process_symbols)),
             -1 if self._num_compile_threads is None else int(self._num_compile_threads),
             -1 if self._support_concurrent_compilation is None else int(bool(self._support_concurrent_compilation)),
+            _PLATFORM_SETUP[self._platform_setup],
+            _COMPILE_FUNCTION_CREATOR[self._compile_function_creator],
+            int(bool(self._pre_platform_eh_frame_registration_plugin)),
+            int(bool(self._pre_platform_unwind_info_registration_plugin)),
+            _PROCESS_SYMBOLS_JITDYLIB_SETUP[self._process_symbols_jitdylib_setup],
+            0 if self._lazy_compile_failure_addr is None else int(self._lazy_compile_failure_addr),
+            _LAZY_PARTITION_FUNCTION[self._lazy_partition_function],
         )
+
+    def create(self) -> LLJIT:
+        native_options = self._native_options()
         error = ctypes.c_void_p()
         object_cache_callbacks = self._object_cache_callbacks()
-        if object_cache_callbacks is not None:
-            get_callback, notify_callback = object_cache_callbacks
+        notify_created_callback = self._notify_created_callback()
+        if object_cache_callbacks is not None or notify_created_callback is not None:
+            if object_cache_callbacks is not None:
+                get_callback, notify_callback = object_cache_callbacks
+            else:
+                get_callback = ObjectCacheGetCallback()
+                notify_callback = ObjectCacheNotifyCallback()
+            if notify_created_callback is None:
+                notify_created_callback = NotifyCreatedCallback()
             handle = native().lljit_engine_create_with_object_cache(
                 ctypes.byref(native_options),
                 self._jtmb._require_open() if self._jtmb is not None else None,
                 get_callback,
                 notify_callback,
+                notify_created_callback,
                 None,
                 ctypes.byref(error),
             )
@@ -3088,6 +4746,80 @@ class LLJITBuilder:
             jit._object_cache = self._object_cache
             jit._object_cache_get_callback = object_cache_callbacks[0]
             jit._object_cache_notify_callback = object_cache_callbacks[1]
+        if notify_created_callback is not None:
+            jit._notify_created_callback = notify_created_callback
+        if self._ir_transform is not None:
+            jit.set_ir_transform(self._ir_transform)
+        if self._object_transform is not None:
+            jit.set_object_transform(self._object_transform)
+        return jit
+
+
+class LLLazyJITBuilder(LLJITBuilder):
+    """Builder for low-level ORC ``LLLazyJIT`` wrappers."""
+
+    def set_lazy_compile_failure_addr(self, address: int | None) -> "LLLazyJITBuilder":
+        """Set LLVM's lazy-compile failure address, or ``None`` for LLVM's default."""
+
+        if address is None:
+            self._lazy_compile_failure_addr = None
+            return self
+        address = int(address)
+        if address < 0:
+            raise ValueError("lazy compile failure address must be non-negative")
+        self._lazy_compile_failure_addr = address
+        return self
+
+    def set_lazy_partition_function(self, partition_function: str | None) -> "LLLazyJITBuilder":
+        """Select LLVM's lazy IR partition function.
+
+        Supported values are ``default``, ``compile-requested``, and
+        ``compile-whole-module``. ``default`` leaves LLVM's current LLLazyJIT
+        default in place.
+        """
+
+        if partition_function is None:
+            self._lazy_partition_function = "default"
+            return self
+        _enum_value(_LAZY_PARTITION_FUNCTION, partition_function, name="lazy_partition_function")
+        self._lazy_partition_function = partition_function
+        return self
+
+    def create(self) -> LLLazyJIT:
+        native_options = self._native_options()
+        object_cache_callbacks = self._object_cache_callbacks()
+        notify_created_callback = self._notify_created_callback()
+        if notify_created_callback is None:
+            notify_created_callback = NotifyCreatedCallback()
+        error = ctypes.c_void_p()
+        if object_cache_callbacks is not None:
+            get_callback, notify_callback = object_cache_callbacks
+            handle = native().lljit_lazy_engine_create_with_object_cache(
+                ctypes.byref(native_options),
+                self._jtmb._require_open() if self._jtmb is not None else None,
+                get_callback,
+                notify_callback,
+                notify_created_callback,
+                None,
+                ctypes.byref(error),
+            )
+        else:
+            handle = native().lljit_lazy_engine_create(
+                ctypes.byref(native_options),
+                self._jtmb._require_open() if self._jtmb is not None else None,
+                notify_created_callback,
+                None,
+                ctypes.byref(error),
+            )
+        if not handle:
+            _raise_native(error, "failed to create LLLazyJIT engine")
+        jit = LLLazyJIT(handle)
+        if object_cache_callbacks is not None:
+            jit._object_cache = self._object_cache
+            jit._object_cache_get_callback = object_cache_callbacks[0]
+            jit._object_cache_notify_callback = object_cache_callbacks[1]
+        if self._notify_created is not None:
+            jit._notify_created_callback = notify_created_callback
         if self._ir_transform is not None:
             jit.set_ir_transform(self._ir_transform)
         if self._object_transform is not None:
@@ -3480,11 +5212,16 @@ class DefinitionGenerator:
         if not ok:
             _raise_native(error, "failed to remove DefinitionGenerator")
         native().lljit_definition_generator_destroy(handle)
+        attached_jitdylib = self._attached_jitdylib
+        if attached_jitdylib is not None and self in attached_jitdylib._generators:
+            attached_jitdylib._generators.remove(self)
         self._closed = True
         self._handle = ctypes.c_void_p()
         self._attached_jitdylib = None
         if hasattr(self, "_predicate_callback"):
             self._predicate_callback = None
+        if hasattr(self, "_callback"):
+            self._callback = None
 
     def close(self) -> None:
         if self._handle:
@@ -3494,6 +5231,8 @@ class DefinitionGenerator:
         self._attached_jitdylib = None
         if hasattr(self, "_predicate_callback"):
             self._predicate_callback = None
+        if hasattr(self, "_callback"):
+            self._callback = None
 
     def __del__(self) -> None:
         try:
@@ -3552,6 +5291,213 @@ class DynamicLibrarySearchGenerator(DefinitionGenerator):
         self._closed = False
 
 
+class ReexportsGenerator(DefinitionGenerator):
+    """Generator that lazily reexports symbols from another ``JITDylib``."""
+
+    def __init__(
+        self,
+        source: JITDylib,
+        *,
+        source_lookup_flags: str = JITDylibLookupFlags.MATCH_EXPORTED_SYMBOLS_ONLY,
+        predicate=None,
+    ) -> None:
+        super().__init__()
+        self.source = source
+        self.source_lookup_flags = source_lookup_flags
+        self.predicate = predicate
+        self._predicate_callback = None
+
+    def attach(self, jd: JITDylib) -> None:
+        if self._handle:
+            raise InvalidStateError("DefinitionGenerator is already attached")
+        source_flags = _jitdylib_lookup_flags_value(self.source_lookup_flags)
+        predicate_callback = DynamicLibrarySymbolPredicateCallback()
+        if self.predicate is not None:
+            def _predicate(symbol_name, _user_data) -> int:
+                try:
+                    return 1 if self.predicate(_decode_native_string(symbol_name)) else 0
+                except Exception:
+                    return 0
+
+            predicate_callback = DynamicLibrarySymbolPredicateCallback(_predicate)
+        error = ctypes.c_void_p()
+        handle = native().lljit_jitdylib_add_reexports_generator(
+            jd._require_open(),
+            self.source._require_open(),
+            source_flags,
+            predicate_callback,
+            None,
+            ctypes.byref(error),
+        )
+        if not handle:
+            _raise_native(error, "failed to add reexports generator")
+        self._handle = ctypes.c_void_p(handle)
+        self._attached_jitdylib = jd
+        self._predicate_callback = predicate_callback
+        self._closed = False
+
+
+class StaticLibraryDefinitionGenerator(DefinitionGenerator):
+    """Generator that loads archive members from a static library on demand."""
+
+    def __init__(self, archive: bytes | str, *, archive_name: str | None = None) -> None:
+        super().__init__()
+        self.archive = archive
+        self.archive_name = archive_name
+
+    def attach(self, jd: JITDylib) -> None:
+        if self._handle:
+            raise InvalidStateError("DefinitionGenerator is already attached")
+        error = ctypes.c_void_p()
+        if isinstance(self.archive, bytes):
+            handle = native().lljit_jitdylib_add_static_library_generator(
+                jd._require_open(),
+                _as_optional_bytes(self.archive_name, name="archive_name"),
+                self.archive,
+                len(self.archive),
+                ctypes.byref(error),
+            )
+            fallback = "failed to add static-library generator from archive bytes"
+        else:
+            handle = native().lljit_jitdylib_add_static_library_generator_file(
+                jd._require_open(),
+                _as_bytes(self.archive, name="archive"),
+                ctypes.byref(error),
+            )
+            fallback = f"failed to add static-library generator: {self.archive}"
+        if not handle:
+            _raise_native(error, fallback)
+        self._handle = ctypes.c_void_p(handle)
+        self._attached_jitdylib = jd
+        self._closed = False
+
+
+class _ContinueLookupResult:
+    pass
+
+
+_CONTINUE_LOOKUP = _ContinueLookupResult()
+
+
+@dataclass(frozen=True)
+class DefinitionGeneratorContext:
+    """Context passed to a Python-backed ORC ``DefinitionGenerator`` callback."""
+
+    jitdylib: JITDylib
+    symbols: tuple[str, ...]
+    symbol_lookup_flags: dict[str, str]
+    lookup_kind: str
+    jitdylib_lookup_flags: str
+
+    @property
+    def required_symbols(self) -> tuple[str, ...]:
+        """Return symbols requested with ``RequiredSymbol`` lookup flags."""
+
+        return tuple(symbol for symbol in self.symbols if self.is_required(symbol))
+
+    @property
+    def weakly_referenced_symbols(self) -> tuple[str, ...]:
+        """Return symbols requested with ``WeaklyReferencedSymbol`` lookup flags."""
+
+        return tuple(symbol for symbol in self.symbols if self.is_weakly_referenced(symbol))
+
+    def is_weakly_referenced(self, symbol: str) -> bool:
+        return self.symbol_lookup_flags.get(symbol) == SymbolLookupFlags.WEAKLY_REFERENCED
+
+    def is_required(self, symbol: str) -> bool:
+        return self.symbol_lookup_flags.get(symbol) == SymbolLookupFlags.REQUIRED
+
+    def to_dict(self) -> dict[str, object]:
+        """Return a JSON-friendly callback context snapshot."""
+
+        return {
+            "jitdylib": self.jitdylib.name,
+            "symbols": self.symbols,
+            "symbol_lookup_flags": dict(self.symbol_lookup_flags),
+            "required_symbols": self.required_symbols,
+            "weakly_referenced_symbols": self.weakly_referenced_symbols,
+            "lookup_kind": self.lookup_kind,
+            "jitdylib_lookup_flags": self.jitdylib_lookup_flags,
+        }
+
+    def define_absolute_symbol(self, name: str, address: int, flags: JITSymbolFlags | None = None) -> ResourceTracker:
+        """Define one absolute symbol in the generator target JITDylib."""
+
+        symbol = int(address) if flags is None else JITEvaluatedSymbol(int(address), flags)
+        return self.define_absolute_symbols({name: symbol})
+
+    def define_absolute_symbols(self, symbols) -> ResourceTracker:
+        """Define absolute symbols in the generator target JITDylib without additional mangling."""
+
+        return self.jitdylib.define_absolute_symbols(dict(symbols), mangle=False)
+
+    def continue_lookup(self):
+        """Decline this lookup request so later generators or link-order entries can handle it."""
+
+        return _CONTINUE_LOOKUP
+
+
+class CustomDefinitionGenerator(DefinitionGenerator):
+    """Synchronous Python callback definition generator."""
+
+    def __init__(self, callback) -> None:
+        super().__init__()
+        self.callback = callback
+        self._callback = None
+
+    def attach(self, jd: JITDylib) -> None:
+        if self._handle:
+            raise InvalidStateError("DefinitionGenerator is already attached")
+
+        def _callback(symbols, flags, count, lookup_kind, jitdylib_lookup_flags, output, _user_data) -> int:
+            try:
+                symbol_names = tuple(_decode_native_string(symbols[index]) for index in range(int(count)))
+                flag_map = {
+                    symbol: (
+                        SymbolLookupFlags.WEAKLY_REFERENCED
+                        if int(flags[index]) == 1
+                        else SymbolLookupFlags.REQUIRED
+                    )
+                    for index, symbol in enumerate(symbol_names)
+                }
+                context = DefinitionGeneratorContext(
+                    jitdylib=jd,
+                    symbols=symbol_names,
+                    symbol_lookup_flags=flag_map,
+                    lookup_kind=LookupKind.DLSYM if int(lookup_kind) == 1 else LookupKind.STATIC,
+                    jitdylib_lookup_flags=(
+                        JITDylibLookupFlags.MATCH_ALL_SYMBOLS
+                        if int(jitdylib_lookup_flags) == 1
+                        else JITDylibLookupFlags.MATCH_EXPORTED_SYMBOLS_ONLY
+                    ),
+                )
+                generated = self.callback(context)
+                if generated is _CONTINUE_LOOKUP:
+                    return 1
+                if generated is not None:
+                    jd.define_absolute_symbols(dict(generated), mangle=False)
+                return 1
+            except Exception as exc:
+                message = str(exc) or exc.__class__.__name__
+                native().lljit_transform_output_set_error(output, _as_bytes(message, name="error"))
+                return 0
+
+        callback = DefinitionGeneratorCallback(_callback)
+        error = ctypes.c_void_p()
+        handle = native().lljit_jitdylib_add_callback_generator(
+            jd._require_open(),
+            callback,
+            None,
+            ctypes.byref(error),
+        )
+        if not handle:
+            _raise_native(error, "failed to add callback DefinitionGenerator")
+        self._handle = ctypes.c_void_p(handle)
+        self._attached_jitdylib = jd
+        self._callback = callback
+        self._closed = False
+
+
 def generator_for_current_process(
     *,
     global_prefix: str | None = None,
@@ -3569,13 +5515,42 @@ def generator_for_dynamic_library(
     return DynamicLibrarySearchGenerator(path, global_prefix=global_prefix, predicate=predicate)
 
 
+def generator_from_callback(callback) -> CustomDefinitionGenerator:
+    return CustomDefinitionGenerator(callback)
+
+
+def generator_for_reexports(
+    source: JITDylib,
+    *,
+    source_lookup_flags: str = JITDylibLookupFlags.MATCH_EXPORTED_SYMBOLS_ONLY,
+    predicate=None,
+) -> ReexportsGenerator:
+    return ReexportsGenerator(source, source_lookup_flags=source_lookup_flags, predicate=predicate)
+
+
+def generator_for_static_library(
+    archive: bytes | str,
+    *,
+    archive_name: str | None = None,
+) -> StaticLibraryDefinitionGenerator:
+    return StaticLibraryDefinitionGenerator(archive, archive_name=archive_name)
+
+
 __all__ = [
+    "AbsoluteSymbolsMaterializationUnit",
+    "AliasMaterializationUnit",
+    "BasicIRLayerMaterializationUnit",
+    "BasicObjectLayerMaterializationUnit",
     "DataLayout",
     "CtorDtorRunner",
+    "CustomMaterializationUnit",
+    "CustomDefinitionGenerator",
     "DefinitionGenerator",
+    "DefinitionGeneratorContext",
     "DynamicLibrarySearchGenerator",
     "ExecutionSession",
     "IRCompiler",
+    "IRLayerInfo",
     "IRLayer",
     "IRManglingOptions",
     "JITDylib",
@@ -3585,21 +5560,42 @@ __all__ = [
     "JITTargetMachineBuilder",
     "LLJIT",
     "LLJITBuilder",
+    "LLJITBuilderInfo",
+    "LLJITNotifyCreatedInfo",
+    "LLLazyJIT",
+    "LLLazyJITBuilder",
     "LocalCXXRuntimeOverrides",
+    "LocalIndirectStubsManager",
+    "LocalLazyCallThroughManager",
     "LookupKind",
     "MangleAndInterner",
+    "LazyAbsoluteSymbolsMaterializationUnit",
+    "LazyReexportsMaterializationUnit",
+    "MaterializationUnit",
+    "MaterializationUnitInfo",
+    "MaterializationResponsibility",
     "MCTargetOptions",
     "ObjectLayer",
+    "ObjectLayerInfo",
+    "ObjectLayerPluginCapabilities",
     "ObjectLinkingLayerPlugin",
+    "ReexportsMaterializationUnit",
+    "ReexportsGenerator",
     "ResourceManager",
+    "ResourceRemoveContext",
     "ResourceTracker",
+    "ResourceTransferContext",
     "SymbolLookupFlags",
     "SymbolState",
+    "StaticLibraryDefinitionGenerator",
     "TargetOptions",
     "ThreadSafeContext",
     "ThreadSafeModule",
     "generator_for_current_process",
     "generator_for_dynamic_library",
+    "generator_for_reexports",
+    "generator_for_static_library",
+    "generator_from_callback",
     "parse_bitcode",
     "parse_ir",
 ]

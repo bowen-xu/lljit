@@ -11,6 +11,13 @@ from setuptools.command.build_ext import build_ext
 from setuptools.command.install import install as setuptools_install
 
 
+def _read_package_version() -> str:
+    version_file = Path(__file__).resolve().parent / "src" / "lljit" / "_version.py"
+    namespace: dict[str, str] = {}
+    exec(version_file.read_text(encoding="utf-8"), namespace)
+    return namespace["__version__"]
+
+
 class CMakeExtension(Extension):
     def __init__(self, name: str) -> None:
         super().__init__(name, sources=[])
@@ -27,12 +34,13 @@ class CMakeBuild(build_ext):
         build_temp = Path(self.build_temp).resolve()
         build_temp.mkdir(parents=True, exist_ok=True)
 
-        llvm_dir = os.environ.get("LLVM_DIR", "/opt/homebrew/opt/llvm/lib/cmake/llvm")
         config = "Debug" if self.debug else "Release"
         cmake_args = [
             f"-DCMAKE_BUILD_TYPE={config}",
-            f"-DLLVM_DIR={llvm_dir}",
         ]
+        llvm_dir = os.environ.get("LLVM_DIR")
+        if llvm_dir:
+            cmake_args.append(f"-DLLVM_DIR={llvm_dir}")
         subprocess.check_call(["cmake", "-S", str(source_dir), "-B", str(build_temp), *cmake_args])
         subprocess.check_call(["cmake", "--build", str(build_temp), "--target", "lljit_native", "--config", config])
 
@@ -154,11 +162,11 @@ class DirectUninstall(Command):
 
 setup(
     name="lljit",
-    version="0.0.0",
+    version=_read_package_version(),
     description="Python bindings and runtime helpers for LLVM ORC LLJIT",
     package_dir={"": "src"},
     packages=find_packages(where="src"),
-    package_data={"lljit": ["liblljit_native.*"]},
+    package_data={"lljit": ["liblljit_native.*", "py.typed"]},
     ext_modules=[CMakeExtension("lljit_native")],
     cmdclass={
         "build_ext": CMakeBuild,

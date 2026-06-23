@@ -37,6 +37,11 @@ def _raise_native(error, fallback: str, exc_type=LLVMError) -> None:
     raise exception_type_for_error_kind(kind, exc_type)(message or fallback)
 
 
+def _require_live_owner(owner: object) -> None:
+    if bool(getattr(owner, "closed", False)):
+        raise InvalidStateError("JIT callable owner is closed")
+
+
 @dataclass(frozen=True)
 class LLJITOptions:
     """Options for constructing an LLJIT engine.
@@ -81,6 +86,7 @@ class JITFunction:
         object.__setattr__(self, "_ctype_fn", fn_type(self.address))
 
     def __call__(self, *args):
+        _require_live_owner(self.owner)
         return self._ctype_fn(*args)
 
     def as_ctypes(self):
@@ -153,6 +159,7 @@ class EntryFunction:
     signature: EntrySignature
 
     def __call__(self, *args) -> EntryResult:
+        _require_live_owner(self.owner)
         lib = native()
         result: object
         if self.signature == EntrySignature.void_0():
@@ -169,6 +176,11 @@ class EntryFunction:
             if args:
                 raise TypeError("i64_0 entry expects no arguments")
             result = lib.lljit_call_i64_0_catching(self.address)
+            return _entry_result(result, int(result.value))
+        if self.signature == EntrySignature.ptr_0():
+            if args:
+                raise TypeError("ptr_0 entry expects no arguments")
+            result = lib.lljit_call_ptr_0_catching(self.address)
             return _entry_result(result, int(result.value))
         if self.signature == EntrySignature.i64_i64():
             if len(args) != 1:
@@ -320,6 +332,23 @@ class Library:
         self._require_open()
         return self._engine.load_dynamic_library(path, library=self, global_prefix=global_prefix)
 
+    def set_link_order(
+        self,
+        link_against: list[str | "Library"],
+        *,
+        link_against_self_first: bool = True,
+    ) -> None:
+        self._require_open()
+        self._engine._set_library_link_order(
+            self,
+            link_against,
+            link_against_self_first=link_against_self_first,
+        )
+
+    def get_link_order(self) -> list[str]:
+        self._require_open()
+        return self._engine._get_library_link_order(self)
+
     def lookup(self, symbol: str, *, mangle: bool | None = None) -> int:
         self._require_open()
         return self._engine.lookup(symbol, library=self, mangle=mangle)
@@ -377,8 +406,8 @@ class LLJIT:
         features: str | None = None,
         opt_level: int | None = None,
         use_jitlink: bool | None = None,
-        process_symbols: bool = False,
-        auto_mangle: bool = True,
+        process_symbols: bool | None = None,
+        auto_mangle: bool | None = None,
     ) -> None:
         if options is None:
             options = LLJITOptions()
@@ -388,19 +417,28 @@ class LLJIT:
             features=features if features is not None else options.features,
             opt_level=opt_level if opt_level is not None else options.opt_level,
             use_jitlink=use_jitlink if use_jitlink is not None else options.use_jitlink,
-            process_symbols=process_symbols if process_symbols else options.process_symbols,
-            auto_mangle=auto_mangle if auto_mangle is not True else options.auto_mangle,
+            process_symbols=options.process_symbols if process_symbols is None else bool(process_symbols),
+            auto_mangle=options.auto_mangle if auto_mangle is None else bool(auto_mangle),
         )
+        self._options = options
         self._auto_mangle = options.auto_mangle
         native_options = EngineOptions(
             _as_optional_bytes(options.target_triple, name="target_triple"),
+            None,
             _as_optional_bytes(options.cpu, name="cpu"),
             _as_optional_bytes(options.features, name="features"),
             -1 if options.opt_level is None else int(options.opt_level),
             -1 if options.use_jitlink is None else int(bool(options.use_jitlink)),
-            int(bool(options.process_symbols)),
+            1 if options.process_symbols else -1,
             -1,
             -1,
+            -1,
+            2,
+            0,
+            0,
+            1,
+            0,
+            0,
         )
         error = ctypes.c_void_p()
         handle = native().lljit_engine_create_with_options(ctypes.byref(native_options), ctypes.byref(error))
@@ -415,6 +453,7 @@ class LLJIT:
             native().lljit_engine_destroy(self._handle)
             self._handle = ctypes.c_void_p()
             _raise_native(error, "failed to get main JITDylib")
+        self._registered_symbols: list[dict[str, object]] = []
         self._main_library = Library(
             self,
             self._decode(native().lljit_engine_main_jitdylib_name(self._handle)),
@@ -435,6 +474,12 @@ class LLJIT:
     @property
     def closed(self) -> bool:
         return self._closed
+
+    @property
+    def options(self) -> LLJITOptions:
+        """Return the effective construction options after keyword overrides."""
+
+        return self._options
 
     @property
     def target_triple(self) -> str:
@@ -483,14 +528,8 @@ class LLJIT:
         link_against: list[str | Library] | None = None,
         replace: bool = False,
     ) -> Library:
-        """Create a named JITDylib.
+        """Create a named JITDylib."""
 
-        ``link_against`` is reserved for the low-level link-order API; passing
-        it before link-order support lands raises explicitly.
-        """
-
-        if link_against:
-            raise NotImplementedError("custom JITDylib link order is not implemented yet")
         self._require_open()
         existing = self._libraries.get(name)
         if existing is not None:
@@ -508,6 +547,8 @@ class LLJIT:
                 _raise_native(error, f"failed to get JIT library: {name}")
             library = Library(self, name, handle)
             self._libraries[name] = library
+            if link_against is not None:
+                library.set_link_order(link_against)
             return library
         error = ctypes.c_void_p()
         handle = native().lljit_engine_create_jitdylib_handle(
@@ -519,6 +560,8 @@ class LLJIT:
             _raise_native(error, f"failed to create JIT library: {name}")
         library = Library(self, name, handle)
         self._libraries[name] = library
+        if link_against is not None:
+            library.set_link_order(link_against)
         return library
 
     def get_library(self, name: str) -> Library:
@@ -531,6 +574,37 @@ class LLJIT:
     def remove_library(self, name: str | Library) -> None:
         library = name if isinstance(name, Library) else self.get_library(name)
         library.unload()
+
+    def _set_library_link_order(
+        self,
+        library: Library,
+        link_against: list[str | Library],
+        *,
+        link_against_self_first: bool = True,
+    ) -> None:
+        self._require_open()
+        library._require_open()
+        targets = [self._resolve_library(target) for target in link_against]
+        handles = (ctypes.c_void_p * len(targets))()
+        for index, target in enumerate(targets):
+            handles[index] = target._require_jitdylib()
+        error = ctypes.c_void_p()
+        ok = native().lljit_jitdylib_set_link_order(
+            library._require_jitdylib(),
+            handles,
+            len(targets),
+            int(bool(link_against_self_first)),
+            ctypes.byref(error),
+        )
+        if not ok:
+            _raise_native(error, f"failed to set JIT library link order: {library.name}")
+
+    def _get_library_link_order(self, library: Library) -> list[str]:
+        self._require_open()
+        library._require_open()
+        value = native().lljit_jitdylib_link_order_names(library._require_jitdylib())
+        text = "" if value is None else value.decode("utf-8")
+        return [name for name in text.split(",") if name]
 
     def add_ir(
         self,
@@ -696,6 +770,16 @@ class LLJIT:
         )
         if not ok:
             _raise_native(error, f"failed to add symbol: {name}")
+        self._registered_symbols.append(
+            {
+                "name": name,
+                "address": int(address),
+                "library": target.name,
+                "library_object": target,
+                "exported": bool(exported),
+                "source": "absolute",
+            }
+        )
 
     def add_symbols(
         self,

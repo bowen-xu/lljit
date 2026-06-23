@@ -105,6 +105,23 @@ class MaterializationIntegrationTests(unittest.TestCase):
         finally:
             jit.close()
 
+    def test_lllazyjit_add_lazy_bitcode_materializes_function(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bitcode = _build_bitcode(Path(tmp))
+
+        jit = orc.LLLazyJITBuilder().create()
+        try:
+            jd = jit.create_jit_dylib("lazy_bitcode")
+            jit.add_lazy_bitcode(jd, bitcode, source_name="compiled_add.bc")
+
+            symbol = jit.lookup(jd, "compiled_add")
+            fn_type = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64, ctypes.c_int64)
+            fn = fn_type(symbol.address)
+
+            self.assertEqual(fn(20, 22), 42)
+        finally:
+            jit.close()
+
 
 if __name__ == "__main__":
     unittest.main()

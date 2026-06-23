@@ -1,12 +1,22 @@
 from __future__ import annotations
 
 import ctypes
+from importlib import metadata
 import unittest
 
 import lljit
 
 
 class SmokeTests(unittest.TestCase):
+    def test_public_package_version_matches_distribution_and_native_metadata(self) -> None:
+        try:
+            installed_version = metadata.version("lljit")
+        except metadata.PackageNotFoundError:
+            installed_version = None
+        if installed_version is not None:
+            self.assertEqual(lljit.__version__, installed_version)
+        self.assertEqual(lljit.__version__, lljit.native_package_version())
+
     def test_llvm_version_tuple_matches_string_prefix(self) -> None:
         version = lljit.llvm_version()
         major, minor, _patch = lljit.llvm_version_tuple()

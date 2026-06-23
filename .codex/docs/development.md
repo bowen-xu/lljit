@@ -76,6 +76,27 @@ python setup.py install
 python examples/jit_add.py
 ```
 
+PEP 517 wheel build check, without network/build isolation:
+
+```bash
+python -m pip wheel . --no-build-isolation -w /private/tmp/lljit-wheel-test
+```
+
+Source distribution check:
+
+```bash
+python -m build --sdist --no-isolation --outdir /private/tmp/lljit-sdist-test
+python -m pip wheel /private/tmp/lljit-sdist-test/lljit-0.0.0.tar.gz --no-build-isolation -w /private/tmp/lljit-wheel-from-sdist
+```
+
+Wheel install smoke check in a clean CPython 3.12 venv:
+
+```bash
+python -m venv /private/tmp/lljit-wheel-venv312
+/private/tmp/lljit-wheel-venv312/bin/python -m pip install /private/tmp/lljit-wheel-test/lljit-0.0.0-cp312-cp312-macosx_26_0_arm64.whl
+/private/tmp/lljit-wheel-venv312/bin/python -c "from lljit.verify import verify_smoke; print(verify_smoke().format())"
+```
+
 Expected output:
 
 ```text
@@ -128,20 +149,7 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_*.py'
 Current expected result:
 
 ```text
-Ran 120 tests
-OK
-```
-
-Tests are written for `unittest` and should not rely on external test-runner fixtures:
-
-```bash
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_*.py'
-```
-
-Current expected result:
-
-```text
-Ran 120 tests
+Ran 206 tests
 OK
 ```
 
@@ -202,7 +210,7 @@ Expected current smoke output:
 ```text
 lljit smoke verification: ok
 native library: /Users/bowenxu/Codes/cy-lang/lljit/src/lljit/liblljit_native.dylib
-native ABI version: 1
+native ABI version: 8
 native package version: 0.0.0
 LLVM version: 22.1.3
 LLVM version tuple: (22, 1, 3)
@@ -238,7 +246,7 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 Expected current result:
 
 ```text
-Ran 120 tests
+Ran 206 tests
 OK
 ```
 
@@ -265,7 +273,10 @@ arm64-apple-darwin25.3.0
 
 ## Implementation status
 
-The complete design is tracked in `.codex/design.md`. Current implementation coverage and known gaps are tracked in:
+The active design is tracked in `.codex/cy-lang-lljit-design.md`. The old
+public-package design in `.codex/design.md` is deprecated.
+
+Current implementation coverage and known gaps are tracked in:
 
 ```text
 .codex/docs/implementation-status.md

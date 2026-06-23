@@ -34,7 +34,16 @@ Uninstall from the same Python environment:
 python setup.py uninstall
 ```
 
-On this machine `setup.py` defaults to Homebrew LLVM at `/opt/homebrew/opt/llvm/lib/cmake/llvm`. If LLVM is installed elsewhere, pass `LLVM_DIR=/path/to/llvm/lib/cmake/llvm`.
+CMake discovers LLVM through normal CMake package discovery. On this machine it also falls back to Homebrew LLVM at `/opt/homebrew/opt/llvm/lib/cmake/llvm` when `LLVM_DIR` is not set. If LLVM is installed elsewhere, pass `LLVM_DIR=/path/to/llvm/lib/cmake/llvm`.
+
+The PEP 517 wheel path is also expected to work locally:
+
+```bash
+python -m pip wheel . --no-build-isolation -w /private/tmp/lljit-wheel-test
+python -m pip install /private/tmp/lljit-wheel-test/lljit-*.whl
+python -c "from lljit.verify import verify_smoke; print(verify_smoke().format())"
+```
+
 
 ## Quick facade example
 
