@@ -22,7 +22,7 @@ target_compile_definitions(lljit_native
     LLJIT_NATIVE_VERSION="${PROJECT_VERSION}"
 )
 
-llvm_config(lljit_native USE_SHARED orcjit native irreader)
+llvm_config(lljit_native USE_SHARED orcjit native irreader object)
 
 set_target_properties(lljit_native PROPERTIES
   OUTPUT_NAME "lljit_native"

@@ -23,6 +23,3 @@ classifiers = [
 minimum-version = "build-system.requires"
 build-dir = "build/{wheel_tag}"
 wheel.packages = ["src/lljit"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
