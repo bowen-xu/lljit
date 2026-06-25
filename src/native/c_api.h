@@ -173,6 +173,13 @@ typedef struct lljit_result_string {
     lljit_error_t *error;
 } lljit_result_string_t;
 
+typedef struct lljit_result_bytes {
+    int ok;
+    const char *value;
+    uint64_t size;
+    lljit_error_t *error;
+} lljit_result_bytes_t;
+
 typedef struct lljit_result_symbol {
     int ok;
     uint64_t address;
@@ -343,6 +350,40 @@ LLJIT_NATIVE_EXPORT uint32_t lljit_llvm_version_patch(void);
 
 LLJIT_NATIVE_EXPORT const char *lljit_default_triple(void);
 LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_supported_targets(void);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_cy_support_runtime_symbols(void);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_cy_support_runtime_info(void);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_verify_ir(
+    const char *module_name,
+    const char *ir);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_optimize_ir(
+    const char *module_name,
+    const char *ir,
+    int opt_level);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_link_ir_modules(
+    const char *module_name,
+    const char **irs,
+    uint64_t module_count,
+    int opt_level);
+LLJIT_NATIVE_EXPORT lljit_result_bytes_t lljit_emit_object(
+    const char *module_name,
+    const char *ir,
+    int opt_level);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_create_static_archive(
+    const char *archive_path,
+    const char **object_paths,
+    uint64_t object_count);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_executable_linker_capabilities(void);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_link_executable(
+    const char *object_path,
+    const char *executable_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_shared_library_linker_capabilities(void);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_link_shared_library(
+    const char *object_path,
+    const char *shared_library_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count);
 LLJIT_NATIVE_EXPORT uint64_t lljit_eh_test_throw_i64_address(void);
 LLJIT_NATIVE_EXPORT uint64_t lljit_eh_test_personality_address(void);
 LLJIT_NATIVE_EXPORT uint64_t lljit_eh_test_cxa_begin_catch_address(void);

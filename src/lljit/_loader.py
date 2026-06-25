@@ -31,6 +31,17 @@ class StringResult(ctypes.Structure):
     ]
 
 
+class BytesResult(ctypes.Structure):
+    """Native result struct for functions returning owned binary data."""
+
+    _fields_ = [
+        ("ok", ctypes.c_int),
+        ("value", ctypes.c_void_p),
+        ("size", ctypes.c_uint64),
+        ("error", ctypes.c_void_p),
+    ]
+
+
 class SymbolResult(ctypes.Structure):
     """Native result struct for functions returning a symbol address and flags."""
 
@@ -373,9 +384,14 @@ def _library_names() -> list[str]:
     return []
 
 
-def _find_native_library() -> Path:
+def _support_archive_names() -> list[str]:
+    if sys.platform == "win32":
+        return ["lljit_cy_support_runtime.lib"]
+    return ["liblljit_cy_support_runtime.a"]
+
+
+def _package_file_candidates(names: list[str]) -> list[Path]:
     package_dir = Path(__file__).resolve().parent
-    names = _library_names()
     candidates = [package_dir / name for name in names]
     for entry in sys.path:
         if not entry:
@@ -383,12 +399,31 @@ def _find_native_library() -> Path:
         base = Path(entry)
         candidates.extend(base / "lljit" / name for name in names)
     source_root = package_dir.parents[1] if len(package_dir.parents) > 1 else package_dir
+    return candidates
+
+
+def _find_native_library() -> Path:
+    names = _library_names()
+    candidates = _package_file_candidates(names)
+    source_root = Path(__file__).resolve().parent.parents[1]
     candidates.extend(source_root.glob("build/*/liblljit_native.*"))
     for candidate in candidates:
         if candidate.exists():
             return candidate
     searched = ", ".join(str(path) for path in candidates) or "<unsupported platform>"
     raise NativeLibraryNotFoundError(f"could not find lljit native library; searched: {searched}")
+
+
+def _find_optional_support_archive() -> Path | None:
+    names = _support_archive_names()
+    candidates = _package_file_candidates(names)
+    source_root = Path(__file__).resolve().parent.parents[1]
+    for name in names:
+        candidates.extend(source_root.glob(f"build/*/{name}"))
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def _load_native() -> ctypes.CDLL:
@@ -406,6 +441,54 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_llvm_version_patch.restype = ctypes.c_uint32
     lib.lljit_default_triple.restype = ctypes.c_char_p
     lib.lljit_supported_targets.restype = StringResult
+    lib.lljit_cy_support_runtime_symbols.restype = StringResult
+    lib.lljit_cy_support_runtime_info.restype = StringResult
+    lib.lljit_verify_ir.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+    ]
+    lib.lljit_verify_ir.restype = StringResult
+    lib.lljit_optimize_ir.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    lib.lljit_optimize_ir.restype = StringResult
+    lib.lljit_link_ir_modules.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+        ctypes.c_int,
+    ]
+    lib.lljit_link_ir_modules.restype = StringResult
+    lib.lljit_emit_object.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    lib.lljit_emit_object.restype = BytesResult
+    lib.lljit_create_static_archive.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+    ]
+    lib.lljit_create_static_archive.restype = U64Result
+    lib.lljit_executable_linker_capabilities.restype = StringResult
+    lib.lljit_link_executable.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+    ]
+    lib.lljit_link_executable.restype = U64Result
+    lib.lljit_shared_library_linker_capabilities.restype = StringResult
+    lib.lljit_link_shared_library.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+    ]
+    lib.lljit_link_shared_library.restype = U64Result
     lib.lljit_eh_test_throw_i64_address.restype = ctypes.c_uint64
     lib.lljit_eh_test_personality_address.restype = ctypes.c_uint64
     lib.lljit_eh_test_cxa_begin_catch_address.restype = ctypes.c_uint64
@@ -1650,6 +1733,13 @@ def native_library_path() -> str:
     return str(_find_native_library())
 
 
+def cy_support_runtime_archive_path() -> str | None:
+    """Return the packaged Cy support-runtime archive path, if available."""
+
+    archive = _find_optional_support_archive()
+    return None if archive is None else str(archive)
+
+
 def native() -> ctypes.CDLL:
     """Return the loaded ctypes handle for internal package modules."""
 
@@ -1686,5 +1776,18 @@ def take_string_result(result: StringResult) -> str:
         return ""
     try:
         return ctypes.string_at(result.value).decode("utf-8")
+    finally:
+        _NATIVE.lljit_string_destroy(result.value)
+
+
+def take_bytes_result(result: BytesResult) -> bytes:
+    """Read and destroy a native owned byte buffer result."""
+
+    if not result.ok:
+        raise RuntimeError(take_error_message(result.error))
+    if not result.value:
+        return b""
+    try:
+        return ctypes.string_at(result.value, int(result.size))
     finally:
         _NATIVE.lljit_string_destroy(result.value)

@@ -31,21 +31,47 @@
 #include "llvm/ExecutionEngine/Orc/IRTransformLayer.h"
 #include "llvm/ExecutionEngine/Orc/UnwindInfoRegistrationPlugin.h"
 #include "llvm/ExecutionEngine/ObjectCache.h"
+#include "llvm/Linker/Linker.h"
+#include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Object/SymbolicFile.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
+#include "llvm/Passes/OptimizationLevel.h"
+#include "llvm/Passes/PassBuilder.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/Target/TargetMachine.h"
+
+#ifndef LLJIT_NATIVE_HAS_MACHO_LLD_LINKER
+#define LLJIT_NATIVE_HAS_MACHO_LLD_LINKER 0
+#endif
+
+#if LLJIT_NATIVE_HAS_MACHO_LLD_LINKER
+#include "lld/Common/Driver.h"
+LLD_HAS_DRIVER(macho)
+#endif
+
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+#include "basic_types.hpp"
+#include "eh.hpp"
+#include "hash_table.hpp"
+#include "list.hpp"
+#include "memory.hpp"
+#include "vref.hpp"
+#endif
 
 #ifndef LLJIT_NATIVE_VERSION
 #define LLJIT_NATIVE_VERSION "0.0.0"
@@ -65,6 +91,50 @@
 
 #ifndef LLJIT_NATIVE_LLVM_CONFIG_PATH
 #define LLJIT_NATIVE_LLVM_CONFIG_PATH ""
+#endif
+
+#ifndef LLJIT_NATIVE_LLD_CONFIG_FOUND
+#define LLJIT_NATIVE_LLD_CONFIG_FOUND 0
+#endif
+
+#ifndef LLJIT_NATIVE_LLD_ROOT
+#define LLJIT_NATIVE_LLD_ROOT ""
+#endif
+
+#ifndef LLJIT_NATIVE_LLD_INCLUDE_DIR
+#define LLJIT_NATIVE_LLD_INCLUDE_DIR ""
+#endif
+
+#ifndef LLJIT_NATIVE_LLD_COMMON_LIBRARY
+#define LLJIT_NATIVE_LLD_COMMON_LIBRARY ""
+#endif
+
+#ifndef LLJIT_NATIVE_LLD_MACHO_LIBRARY
+#define LLJIT_NATIVE_LLD_MACHO_LIBRARY ""
+#endif
+
+#ifndef LLJIT_NATIVE_LLD_LINK_LIBRARIES_FOUND
+#define LLJIT_NATIVE_LLD_LINK_LIBRARIES_FOUND 0
+#endif
+
+#ifndef LLJIT_NATIVE_DARWIN_ARCH
+#define LLJIT_NATIVE_DARWIN_ARCH ""
+#endif
+
+#ifndef LLJIT_NATIVE_MACOS_SYSROOT
+#define LLJIT_NATIVE_MACOS_SYSROOT ""
+#endif
+
+#ifndef LLJIT_NATIVE_MACOS_MIN_VERSION
+#define LLJIT_NATIVE_MACOS_MIN_VERSION "11.0"
+#endif
+
+#ifndef LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCES
+#define LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCES ""
+#endif
+
+#ifndef LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCE_HASH
+#define LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCE_HASH ""
 #endif
 
 struct lljit_error
@@ -2583,6 +2653,26 @@ lljit_error_t *unknown_exception_error(const char *message)
     return new lljit_error{message};
 }
 
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+lljit_error_t *cy_runtime_exception_error(const cy_runtime_exception &ex)
+{
+    std::ostringstream out;
+    out << "uncaught Cy exception: type_id=" << ex.type_id;
+    if (ex.message_ptr && ex.message_len > 0)
+    {
+        constexpr int64_t max_message_preview = 256;
+        auto length = std::min<int64_t>(ex.message_len, max_message_preview);
+        auto *message = static_cast<const char *>(ex.message_ptr);
+        out << " message=\"";
+        out.write(message, length);
+        if (length < ex.message_len)
+            out << "...";
+        out << "\"";
+    }
+    return new lljit_error{out.str()};
+}
+#endif
+
 class EHTestException final : public std::exception
 {
 public:
@@ -2605,6 +2695,25 @@ extern "C" void *__cxa_begin_catch(void *exception_object);
 extern "C" void __cxa_end_catch(void);
 extern "C" void __cxa_rethrow(void);
 
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+extern "C" void _print(cy_str_t value);
+extern "C" cy_float64_t _time(void);
+extern "C" cy_str_t _int8_to_str(int8_t value);
+extern "C" cy_str_t _int16_to_str(int16_t value);
+extern "C" cy_str_t _int32_to_str(int32_t value);
+extern "C" cy_str_t _int64_to_str(int64_t value);
+extern "C" cy_str_t _uint8_to_str(uint8_t value);
+extern "C" cy_str_t _uint16_to_str(uint16_t value);
+extern "C" cy_str_t _uint32_to_str(uint32_t value);
+extern "C" cy_str_t _uint64_to_str(uint64_t value);
+extern "C" cy_str_t _float32_to_str(float value);
+extern "C" cy_str_t _float64_to_str(double value);
+extern "C" cy_str_t _bool_to_str(bool value);
+extern "C" cy_str_t _str_to_str(cy_str_t value);
+
+extern "C" int __cy_personality_v0(...);
+#endif
+
 std::atomic<uint64_t> eh_test_cleanup_counter{0};
 
 void eh_test_throw_i64(int64_t value)
@@ -2617,16 +2726,26 @@ void eh_test_note_cleanup(void)
     eh_test_cleanup_counter.fetch_add(1, std::memory_order_relaxed);
 }
 
-template <typename FunctionT>
-uint64_t function_address(FunctionT function)
+#define function_address(function) static_cast<uint64_t>(reinterpret_cast<uintptr_t>(function))
+
+template <typename ObjectT>
+uint64_t object_address(ObjectT *object)
 {
-    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(function));
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(object));
 }
 
 char *copy_c_string(const std::string &value)
 {
     auto *copy = new char[value.size() + 1];
     std::memcpy(copy, value.c_str(), value.size() + 1);
+    return copy;
+}
+
+char *copy_bytes(llvm::StringRef value)
+{
+    auto *copy = new char[value.size() ? value.size() : 1];
+    if (!value.empty())
+        std::memcpy(copy, value.data(), value.size());
     return copy;
 }
 
@@ -2674,6 +2793,206 @@ void append_json_string(std::ostringstream &out, llvm::StringRef value)
         }
     }
     out << '"';
+}
+
+void append_json_bool(std::ostringstream &out, bool value)
+{
+    out << (value ? "true" : "false");
+}
+
+void append_lld_probe_details(std::ostringstream &out)
+{
+    out << ",\"details\":{";
+    append_json_string(out, "lld_config_found");
+    out << ':';
+    append_json_bool(out, LLJIT_NATIVE_LLD_CONFIG_FOUND != 0);
+    out << ',';
+    append_json_string(out, "lld_headers_found");
+    out << ':';
+    append_json_bool(out, has_text(LLJIT_NATIVE_LLD_INCLUDE_DIR));
+    out << ',';
+    append_json_string(out, "lld_link_libraries_found");
+    out << ':';
+    append_json_bool(out, LLJIT_NATIVE_LLD_LINK_LIBRARIES_FOUND != 0);
+    out << ',';
+    append_json_string(out, "lld_root");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_LLD_ROOT);
+    out << ',';
+    append_json_string(out, "lld_include_dir");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_LLD_INCLUDE_DIR);
+    out << ',';
+    append_json_string(out, "lld_common_library");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_LLD_COMMON_LIBRARY);
+    out << ',';
+    append_json_string(out, "lld_macho_library");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_LLD_MACHO_LIBRARY);
+    out << ',';
+    append_json_string(out, "macho_lld_linker_found");
+    out << ':';
+    append_json_bool(out, LLJIT_NATIVE_HAS_MACHO_LLD_LINKER != 0);
+    out << ',';
+    append_json_string(out, "darwin_arch");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_DARWIN_ARCH);
+    out << ',';
+    append_json_string(out, "macos_sysroot");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_MACOS_SYSROOT);
+    out << ',';
+    append_json_string(out, "macos_min_version");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_MACOS_MIN_VERSION);
+    out << '}';
+}
+
+bool macho_lld_linker_available()
+{
+    return (
+        LLJIT_NATIVE_HAS_MACHO_LLD_LINKER != 0
+        && has_text(LLJIT_NATIVE_DARWIN_ARCH)
+        && has_text(LLJIT_NATIVE_MACOS_SYSROOT)
+        && has_text(LLJIT_NATIVE_MACOS_MIN_VERSION));
+}
+
+std::vector<std::string> macho_lld_arguments(
+    const char *primary_object_path,
+    const char *output_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count,
+    bool shared_library)
+{
+    std::vector<std::string> args;
+    args.emplace_back("ld64.lld");
+    args.emplace_back("-arch");
+    args.emplace_back(LLJIT_NATIVE_DARWIN_ARCH);
+    args.emplace_back("-platform_version");
+    args.emplace_back("macos");
+    args.emplace_back(LLJIT_NATIVE_MACOS_MIN_VERSION);
+    args.emplace_back(LLJIT_NATIVE_MACOS_MIN_VERSION);
+    args.emplace_back("-syslibroot");
+    args.emplace_back(LLJIT_NATIVE_MACOS_SYSROOT);
+    if (shared_library)
+    {
+        args.emplace_back("-dylib");
+        args.emplace_back("-install_name");
+        args.emplace_back(output_path);
+    }
+    args.emplace_back("-o");
+    args.emplace_back(output_path);
+    args.emplace_back(primary_object_path);
+    for (uint64_t index = 0; index < extra_object_count; ++index)
+        args.emplace_back(extra_object_paths[index]);
+    args.emplace_back("-lSystem");
+    return args;
+}
+
+lljit_result_u64_t run_macho_lld(
+    const char *primary_object_path,
+    const char *output_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count,
+    bool shared_library)
+{
+    if (!macho_lld_linker_available())
+    {
+        return {
+            0,
+            0,
+            make_lljit_error_ptr(
+                "in-process Mach-O LLD linker is unavailable; rebuild lljit with LLD headers, "
+                "lldCommon/lldMachO libraries, and a macOS SDK sysroot"),
+        };
+    }
+
+#if LLJIT_NATIVE_HAS_MACHO_LLD_LINKER
+    std::vector<std::string> arg_storage = macho_lld_arguments(
+        primary_object_path,
+        output_path,
+        extra_object_paths,
+        extra_object_count,
+        shared_library);
+    std::vector<const char *> args;
+    args.reserve(arg_storage.size());
+    for (const std::string &arg : arg_storage)
+        args.push_back(arg.c_str());
+
+    std::string stdout_buffer;
+    std::string stderr_buffer;
+    llvm::raw_string_ostream stdout_stream(stdout_buffer);
+    llvm::raw_string_ostream stderr_stream(stderr_buffer);
+    bool ok = lld::macho::link(args, stdout_stream, stderr_stream, false, false);
+    stdout_stream.flush();
+    stderr_stream.flush();
+    if (!ok)
+    {
+        std::string message = stderr_buffer.empty() ? stdout_buffer : stderr_buffer;
+        if (message.empty())
+            message = "in-process Mach-O LLD link failed";
+        return {0, 0, make_lljit_error_ptr(message)};
+    }
+    uint64_t file_size = 0;
+    if (std::error_code ec = llvm::sys::fs::file_size(output_path, file_size))
+        return {0, 0, make_lljit_error_ptr("failed to stat linked artifact: " + ec.message())};
+    return {1, file_size, nullptr};
+#else
+    (void)primary_object_path;
+    (void)output_path;
+    (void)extra_object_paths;
+    (void)extra_object_count;
+    (void)shared_library;
+    return {
+        0,
+        0,
+        make_lljit_error_ptr(
+            "in-process Mach-O LLD linker is not compiled into lljit_native; "
+            "external clang++/c++ linking is disabled"),
+    };
+#endif
+}
+
+void append_csv_json_array(std::ostringstream &out, llvm::StringRef csv)
+{
+    out << '[';
+    size_t start = 0;
+    bool first = true;
+    while (start <= csv.size())
+    {
+        size_t end = csv.find(',', start);
+        llvm::StringRef item = csv.slice(start, end == llvm::StringRef::npos ? csv.size() : end);
+        if (!item.empty())
+        {
+            if (!first)
+                out << ',';
+            first = false;
+            append_json_string(out, item);
+        }
+        if (end == llvm::StringRef::npos)
+            break;
+        start = end + 1;
+    }
+    out << ']';
+}
+
+uint64_t csv_item_count(llvm::StringRef csv)
+{
+    if (csv.empty())
+        return 0;
+    uint64_t count = 0;
+    size_t start = 0;
+    while (start <= csv.size())
+    {
+        size_t end = csv.find(',', start);
+        if (!csv.slice(start, end == llvm::StringRef::npos ? csv.size() : end).empty())
+            ++count;
+        if (end == llvm::StringRef::npos)
+            break;
+        start = end + 1;
+    }
+    return count;
 }
 
 std::string expected_string_or_empty(llvm::Expected<llvm::StringRef> expected)
@@ -2933,7 +3252,7 @@ extern "C" {
 
 uint32_t lljit_native_abi_version(void)
 {
-    return 8;
+    return 14;
 }
 
 const char *lljit_native_package_version(void)
@@ -3007,6 +3326,559 @@ lljit_result_string_t lljit_supported_targets(void)
     }
     out << ']';
     return {1, copy_c_string(out.str()), nullptr};
+}
+
+lljit_result_string_t lljit_cy_support_runtime_symbols(void)
+{
+    std::ostringstream out;
+    out << "{\"available\":";
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    out << "true,\"symbols\":{";
+    bool first = true;
+    auto append_symbol = [&](llvm::StringRef name, uint64_t address) {
+        if (!first)
+            out << ',';
+        first = false;
+        append_json_string(out, name);
+        out << ':' << address;
+    };
+
+    append_symbol("_print", function_address(&_print));
+    append_symbol("_time", function_address(&_time));
+    append_symbol("_int8_to_str", function_address(&_int8_to_str));
+    append_symbol("_int16_to_str", function_address(&_int16_to_str));
+    append_symbol("_int32_to_str", function_address(&_int32_to_str));
+    append_symbol("_int64_to_str", function_address(&_int64_to_str));
+    append_symbol("_uint8_to_str", function_address(&_uint8_to_str));
+    append_symbol("_uint16_to_str", function_address(&_uint16_to_str));
+    append_symbol("_uint32_to_str", function_address(&_uint32_to_str));
+    append_symbol("_uint64_to_str", function_address(&_uint64_to_str));
+    append_symbol("_float32_to_str", function_address(&_float32_to_str));
+    append_symbol("_float64_to_str", function_address(&_float64_to_str));
+    append_symbol("_bool_to_str", function_address(&_bool_to_str));
+    append_symbol("_str_to_str", function_address(&_str_to_str));
+
+    append_symbol("cy_alloc", function_address(&cy_alloc));
+    append_symbol("cy_dealloc", function_address(&cy_dealloc));
+    append_symbol("cy_type_object_owned_result_alloc", function_address(&cy_type_object_owned_result_alloc));
+    append_symbol("cy_type_object_owned_result_destroy", function_address(&cy_type_object_owned_result_destroy));
+
+    append_symbol("cy_make_vref", function_address(&cy_make_vref));
+    append_symbol("cy_vref_object", function_address(&cy_vref_object));
+    append_symbol("cy_vref_vtable", function_address(&cy_vref_vtable));
+    append_symbol("cy_panic_null_ref", function_address(&cy_panic_null_ref));
+
+    append_symbol("cy_list_create", function_address(&cy_list_create));
+    append_symbol("cy_list_free", function_address(&cy_list_free));
+    append_symbol("cy_list_append", function_address(&cy_list_append));
+    append_symbol("cy_list_get_ref", function_address(&cy_list_get_ref));
+    append_symbol("cy_list_len", function_address(&cy_list_len));
+    append_symbol("cy_list_slice", function_address(&cy_list_slice));
+    append_symbol("cy_list_set_slice", function_address(&cy_list_set_slice));
+
+    append_symbol("cy_dict_create", function_address(&cy_dict_create));
+    append_symbol("cy_dict_free", function_address(&cy_dict_free));
+    append_symbol("cy_dict_set", function_address(&cy_dict_set));
+    append_symbol("cy_dict_get_ref", function_address(&cy_dict_get_ref));
+    append_symbol("cy_dict_key_ref", function_address(&cy_dict_key_ref));
+    append_symbol("cy_dict_value_ref", function_address(&cy_dict_value_ref));
+    append_symbol("cy_dict_contains", function_address(&cy_dict_contains));
+    append_symbol("cy_dict_remove", function_address(&cy_dict_remove));
+    append_symbol("cy_dict_len", function_address(&cy_dict_len));
+
+    append_symbol("cy_set_create", function_address(&cy_set_create));
+    append_symbol("cy_set_free", function_address(&cy_set_free));
+    append_symbol("cy_set_add", function_address(&cy_set_add));
+    append_symbol("cy_set_elem_ref", function_address(&cy_set_elem_ref));
+    append_symbol("cy_set_contains", function_address(&cy_set_contains));
+    append_symbol("cy_set_remove", function_address(&cy_set_remove));
+    append_symbol("cy_set_len", function_address(&cy_set_len));
+
+    append_symbol("cy_throw", function_address(&cy_throw));
+    append_symbol("cy_rethrow", function_address(&cy_rethrow));
+    append_symbol("cy_begin_catch", function_address(&cy_begin_catch));
+    append_symbol("cy_end_catch", function_address(&cy_end_catch));
+    append_symbol("cy_caught_exception_type_id", function_address(&cy_caught_exception_type_id));
+    append_symbol("cy_caught_exception_message_ptr", function_address(&cy_caught_exception_message_ptr));
+    append_symbol("cy_caught_exception_message_len", function_address(&cy_caught_exception_message_len));
+    append_symbol("cy_caught_exception_payload", function_address(&cy_caught_exception_payload));
+    append_symbol("__cy_personality_v0", function_address(&__cy_personality_v0));
+    append_symbol("__cy_typeinfo_BaseException", object_address(&__cy_typeinfo_BaseException));
+    append_symbol("__cy_typeinfo_Exception", object_address(&__cy_typeinfo_Exception));
+    append_symbol("__cy_typeinfo_ValueError", object_address(&__cy_typeinfo_ValueError));
+    append_symbol("__cy_typeinfo_StopIteration", object_address(&__cy_typeinfo_StopIteration));
+    out << "}";
+#else
+    out << "false,\"symbols\":{}";
+#endif
+    out << "}";
+    return {1, copy_c_string(out.str()), nullptr};
+}
+
+lljit_result_string_t lljit_cy_support_runtime_info(void)
+{
+    std::ostringstream out;
+    out << "{\"available\":";
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    out << "true";
+    out << ",\"source_count\":" << csv_item_count(LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCES);
+    out << ",\"sources\":";
+    append_csv_json_array(out, LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCES);
+    out << ",\"source_hash\":";
+    append_json_string(out, LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCE_HASH);
+#else
+    out << "false";
+    out << ",\"source_count\":0";
+    out << ",\"sources\":[]";
+    out << ",\"source_hash\":\"\"";
+#endif
+    out << "}";
+    return {1, copy_c_string(out.str()), nullptr};
+}
+
+} // extern "C"
+
+namespace
+{
+
+llvm::Expected<std::unique_ptr<llvm::Module>> parse_text_ir_module(
+    llvm::LLVMContext &context,
+    const char *module_name,
+    llvm::StringRef ir)
+{
+    if (!ir.data())
+        return llvm::make_error<llvm::StringError>("LLVM IR input is null", llvm::inconvertibleErrorCode());
+
+    llvm::SMDiagnostic diagnostic;
+    const char *buffer_name = has_text(module_name) ? module_name : "<lljit-ir>";
+    auto buffer = llvm::MemoryBuffer::getMemBuffer(ir, buffer_name, false);
+    auto module = llvm::parseIR(buffer->getMemBufferRef(), diagnostic, context);
+    if (!module)
+        return llvm::make_error<llvm::StringError>(diagnostic_to_string(diagnostic), llvm::inconvertibleErrorCode());
+    return module;
+}
+
+llvm::Error verify_module_error(const llvm::Module &module)
+{
+    std::string verify_error;
+    llvm::raw_string_ostream verify_stream(verify_error);
+    if (llvm::verifyModule(module, &verify_stream))
+        return llvm::make_error<llvm::StringError>(verify_stream.str(), llvm::inconvertibleErrorCode());
+    return llvm::Error::success();
+}
+
+llvm::Expected<std::unique_ptr<llvm::TargetMachine>> create_target_machine_for_module(
+    llvm::Module &module,
+    int opt_level = 2,
+    bool object_emission = false)
+{
+    if (module.getTargetTriple().empty())
+        module.setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+
+    std::string target_error;
+    const llvm::Triple triple = module.getTargetTriple();
+    const llvm::Target *target = llvm::TargetRegistry::lookupTarget(triple, target_error);
+    if (!target)
+        return llvm::make_error<llvm::StringError>(target_error, llvm::inconvertibleErrorCode());
+
+    llvm::TargetOptions target_options;
+    std::optional<llvm::Reloc::Model> relocation_model;
+    std::optional<llvm::CodeModel::Model> code_model;
+    if (object_emission && triple.isOSDarwin())
+    {
+        relocation_model = llvm::Reloc::PIC_;
+        code_model = llvm::CodeModel::Small;
+    }
+    std::optional<llvm::CodeGenOptLevel> codegen_opt_level = llvm::CodeGenOpt::getLevel(opt_level);
+    if (!codegen_opt_level)
+        return llvm::make_error<llvm::StringError>(
+            "optimization level must be between 0 and 3",
+            llvm::inconvertibleErrorCode());
+    std::unique_ptr<llvm::TargetMachine> target_machine(
+        target->createTargetMachine(
+            triple,
+            llvm::sys::getHostCPUName(),
+            "",
+            target_options,
+            relocation_model,
+            code_model,
+            *codegen_opt_level));
+    if (!target_machine)
+        return llvm::make_error<llvm::StringError>(
+            "failed to create target machine for IR backend",
+            llvm::inconvertibleErrorCode());
+    module.setDataLayout(target_machine->createDataLayout());
+    return target_machine;
+}
+
+llvm::OptimizationLevel optimization_level_from_int(int opt_level)
+{
+    if (opt_level == 2)
+        return llvm::OptimizationLevel::O2;
+    if (opt_level == 3)
+        return llvm::OptimizationLevel::O3;
+    return llvm::OptimizationLevel::O1;
+}
+
+llvm::Error optimize_module_with_pass_builder(
+    llvm::Module &module,
+    llvm::TargetMachine &target_machine,
+    int opt_level)
+{
+    if (opt_level <= 0)
+        return llvm::Error::success();
+
+    llvm::LoopAnalysisManager loop_analysis_manager;
+    llvm::FunctionAnalysisManager function_analysis_manager;
+    llvm::CGSCCAnalysisManager cgscc_analysis_manager;
+    llvm::ModuleAnalysisManager module_analysis_manager;
+    llvm::PassBuilder pass_builder(&target_machine);
+    pass_builder.registerModuleAnalyses(module_analysis_manager);
+    pass_builder.registerCGSCCAnalyses(cgscc_analysis_manager);
+    pass_builder.registerFunctionAnalyses(function_analysis_manager);
+    pass_builder.registerLoopAnalyses(loop_analysis_manager);
+    pass_builder.crossRegisterProxies(
+        loop_analysis_manager,
+        function_analysis_manager,
+        cgscc_analysis_manager,
+        module_analysis_manager);
+
+    llvm::ModulePassManager module_pass_manager =
+        pass_builder.buildPerModuleDefaultPipeline(optimization_level_from_int(opt_level));
+    module_pass_manager.run(module, module_analysis_manager);
+    return llvm::Error::success();
+}
+
+std::string module_to_string(llvm::Module &module)
+{
+    std::string output;
+    llvm::raw_string_ostream output_stream(output);
+    module.print(output_stream, nullptr);
+    return output_stream.str();
+}
+
+} // namespace
+
+extern "C" {
+
+lljit_result_string_t lljit_optimize_ir(
+    const char *module_name,
+    const char *ir,
+    int opt_level)
+{
+    if (!ir)
+        return {0, nullptr, make_lljit_error_ptr("LLVM IR input is null")};
+    if (opt_level < 0 || opt_level > 3)
+        return {0, nullptr, make_lljit_error_ptr("optimization level must be between 0 and 3")};
+    if (opt_level == 0)
+        return {1, copy_c_string(std::string(ir)), nullptr};
+
+    lljit_error_t *init_error = nullptr;
+    if (!ensure_native_target(&init_error))
+        return {0, nullptr, init_error};
+
+    llvm::LLVMContext context;
+    auto expected_module = parse_text_ir_module(context, module_name, llvm::StringRef(ir));
+    if (!expected_module)
+        return {0, nullptr, make_lljit_error_ptr(expected_module.takeError())};
+    std::unique_ptr<llvm::Module> module = std::move(*expected_module);
+
+    auto expected_target_machine = create_target_machine_for_module(*module);
+    if (!expected_target_machine)
+        return {0, nullptr, make_lljit_error_ptr(expected_target_machine.takeError())};
+
+    if (auto verify_error = verify_module_error(*module))
+        return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+
+    if (auto optimize_error = optimize_module_with_pass_builder(*module, **expected_target_machine, opt_level))
+        return {0, nullptr, make_lljit_error_ptr(std::move(optimize_error))};
+
+    if (auto verify_error = verify_module_error(*module))
+        return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+
+    return {1, copy_c_string(module_to_string(*module)), nullptr};
+}
+
+lljit_result_string_t lljit_verify_ir(
+    const char *module_name,
+    const char *ir)
+{
+    if (!ir)
+        return {0, nullptr, make_lljit_error_ptr("LLVM IR input is null")};
+
+    llvm::LLVMContext context;
+    auto expected_module = parse_text_ir_module(context, module_name, llvm::StringRef(ir));
+    if (!expected_module)
+        return {0, nullptr, make_lljit_error_ptr(expected_module.takeError())};
+    std::unique_ptr<llvm::Module> module = std::move(*expected_module);
+
+    if (auto verify_error = verify_module_error(*module))
+        return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+
+    return {1, copy_c_string(module_to_string(*module)), nullptr};
+}
+
+lljit_result_string_t lljit_link_ir_modules(
+    const char *module_name,
+    const char **irs,
+    uint64_t module_count,
+    int opt_level)
+{
+    if (opt_level < 0 || opt_level > 3)
+        return {0, nullptr, make_lljit_error_ptr("optimization level must be between 0 and 3")};
+    if (!irs || module_count == 0)
+        return {0, nullptr, make_lljit_error_ptr("IR module list is empty or incomplete")};
+    for (uint64_t index = 0; index < module_count; ++index)
+    {
+        if (!irs[index])
+            return {0, nullptr, make_lljit_error_ptr("IR module list contains a null entry")};
+    }
+
+    lljit_error_t *init_error = nullptr;
+    if (!ensure_native_target(&init_error))
+        return {0, nullptr, init_error};
+
+    llvm::LLVMContext context;
+    auto expected_main = parse_text_ir_module(context, module_name, llvm::StringRef(irs[0]));
+    if (!expected_main)
+        return {0, nullptr, make_lljit_error_ptr(expected_main.takeError())};
+    std::unique_ptr<llvm::Module> linked_module = std::move(*expected_main);
+
+    auto expected_target_machine = create_target_machine_for_module(*linked_module);
+    if (!expected_target_machine)
+        return {0, nullptr, make_lljit_error_ptr(expected_target_machine.takeError())};
+
+    if (auto verify_error = verify_module_error(*linked_module))
+        return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+
+    for (uint64_t index = 1; index < module_count; ++index)
+    {
+        std::string source_name = std::string(has_text(module_name) ? module_name : "<lljit-link>") +
+                                  "#module" + std::to_string(index);
+        auto expected_source = parse_text_ir_module(context, source_name.c_str(), llvm::StringRef(irs[index]));
+        if (!expected_source)
+            return {0, nullptr, make_lljit_error_ptr(expected_source.takeError())};
+        std::unique_ptr<llvm::Module> source = std::move(*expected_source);
+        source->setTargetTriple(linked_module->getTargetTriple());
+        source->setDataLayout(linked_module->getDataLayout());
+        if (auto verify_error = verify_module_error(*source))
+            return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+        if (llvm::Linker::linkModules(*linked_module, std::move(source)))
+        {
+            return {
+                0,
+                nullptr,
+                make_lljit_error_ptr("failed to link LLVM IR module at index " + std::to_string(index)),
+            };
+        }
+    }
+
+    if (auto verify_error = verify_module_error(*linked_module))
+        return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+
+    if (auto optimize_error = optimize_module_with_pass_builder(*linked_module, **expected_target_machine, opt_level))
+        return {0, nullptr, make_lljit_error_ptr(std::move(optimize_error))};
+
+    if (auto verify_error = verify_module_error(*linked_module))
+        return {0, nullptr, make_lljit_error_ptr(std::move(verify_error))};
+
+    return {1, copy_c_string(module_to_string(*linked_module)), nullptr};
+}
+
+lljit_result_bytes_t lljit_emit_object(
+    const char *module_name,
+    const char *ir,
+    int opt_level)
+{
+    if (!ir)
+        return {0, nullptr, 0, make_lljit_error_ptr("LLVM IR input is null")};
+    if (opt_level < 0 || opt_level > 3)
+        return {0, nullptr, 0, make_lljit_error_ptr("optimization level must be between 0 and 3")};
+
+    lljit_error_t *init_error = nullptr;
+    if (!ensure_native_target(&init_error))
+        return {0, nullptr, 0, init_error};
+
+    llvm::LLVMContext context;
+    auto expected_module = parse_text_ir_module(context, module_name, llvm::StringRef(ir));
+    if (!expected_module)
+        return {0, nullptr, 0, make_lljit_error_ptr(expected_module.takeError())};
+    std::unique_ptr<llvm::Module> module = std::move(*expected_module);
+
+    auto expected_target_machine = create_target_machine_for_module(*module, opt_level, true);
+    if (!expected_target_machine)
+        return {0, nullptr, 0, make_lljit_error_ptr(expected_target_machine.takeError())};
+
+    if (auto verify_error = verify_module_error(*module))
+        return {0, nullptr, 0, make_lljit_error_ptr(std::move(verify_error))};
+
+    llvm::SmallVector<char, 0> object_buffer;
+    llvm::raw_svector_ostream object_stream(object_buffer);
+    llvm::legacy::PassManager pass_manager;
+    if ((*expected_target_machine)->addPassesToEmitFile(
+            pass_manager,
+            object_stream,
+            nullptr,
+            llvm::CodeGenFileType::ObjectFile))
+    {
+        return {
+            0,
+            nullptr,
+            0,
+            make_lljit_error_ptr("target machine cannot emit object files for this target"),
+        };
+    }
+    pass_manager.run(*module);
+    llvm::StringRef object_data(object_buffer.data(), object_buffer.size());
+    return {1, copy_bytes(object_data), object_data.size(), nullptr};
+}
+
+lljit_result_u64_t lljit_create_static_archive(
+    const char *archive_path,
+    const char **object_paths,
+    uint64_t object_count)
+{
+    if (!archive_path || !*archive_path)
+        return {0, 0, make_lljit_error_ptr("archive output path is empty")};
+    if (!object_paths || object_count == 0)
+        return {0, 0, make_lljit_error_ptr("static archive requires at least one object file")};
+
+    std::vector<llvm::NewArchiveMember> members;
+    members.reserve(static_cast<size_t>(object_count));
+    for (uint64_t index = 0; index < object_count; ++index)
+    {
+        if (!object_paths[index] || !*object_paths[index])
+            return {0, 0, make_lljit_error_ptr("object path list contains an empty entry")};
+        auto expected_member = llvm::NewArchiveMember::getFile(object_paths[index], true);
+        if (!expected_member)
+            return {0, 0, make_lljit_error_ptr(expected_member.takeError())};
+        members.push_back(std::move(*expected_member));
+    }
+
+#if defined(__APPLE__)
+    constexpr llvm::object::Archive::Kind archive_kind = llvm::object::Archive::K_DARWIN;
+#else
+    constexpr llvm::object::Archive::Kind archive_kind = llvm::object::Archive::K_GNU;
+#endif
+    if (auto error = llvm::writeArchive(
+            archive_path,
+            members,
+            llvm::SymtabWritingMode::NormalSymtab,
+            archive_kind,
+            true,
+            false))
+    {
+        return {0, 0, make_lljit_error_ptr(std::move(error))};
+    }
+
+    uint64_t file_size = 0;
+    if (std::error_code ec = llvm::sys::fs::file_size(archive_path, file_size))
+        return {0, 0, make_lljit_error_ptr("failed to stat static archive: " + ec.message())};
+    return {1, file_size, nullptr};
+}
+
+lljit_result_string_t lljit_executable_linker_capabilities(void)
+{
+    std::ostringstream out;
+    bool available = macho_lld_linker_available();
+    out << "{\"available\":";
+    append_json_bool(out, available);
+    out << ",\"backend\":";
+    append_json_string(out, "lljit");
+    out << ",\"missing\":[";
+    if (!available)
+    {
+        append_json_string(out, "link_executable");
+        out << ',';
+        append_json_string(out, "in_process_lld");
+        if (!has_text(LLJIT_NATIVE_MACOS_SYSROOT))
+        {
+            out << ',';
+            append_json_string(out, "macos_sysroot");
+        }
+    }
+    out << "]";
+    out << ",\"strict_no_external_linker\":true";
+    append_lld_probe_details(out);
+    out << ",\"message\":";
+    append_json_string(out, available
+        ? "in-process Mach-O executable linking is available through LLD"
+        : "in-process executable linking is unavailable in this lljit build; external clang++/c++ linking is disabled");
+    out << '}';
+    return {1, copy_c_string(out.str()), nullptr};
+}
+
+lljit_result_u64_t lljit_link_executable(
+    const char *object_path,
+    const char *executable_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count)
+{
+    if (!object_path || !*object_path)
+        return {0, 0, make_lljit_error_ptr("executable link requires a primary object path")};
+    if (!executable_path || !*executable_path)
+        return {0, 0, make_lljit_error_ptr("executable link requires an output path")};
+    if (extra_object_count != 0 && !extra_object_paths)
+        return {0, 0, make_lljit_error_ptr("extra object path count is non-zero but the path list is null")};
+    for (uint64_t index = 0; index < extra_object_count; ++index)
+    {
+        if (!extra_object_paths[index] || !*extra_object_paths[index])
+            return {0, 0, make_lljit_error_ptr("extra object path list contains an empty entry")};
+    }
+
+    return run_macho_lld(object_path, executable_path, extra_object_paths, extra_object_count, false);
+}
+
+lljit_result_string_t lljit_shared_library_linker_capabilities(void)
+{
+    std::ostringstream out;
+    bool available = macho_lld_linker_available();
+    out << "{\"available\":";
+    append_json_bool(out, available);
+    out << ",\"backend\":";
+    append_json_string(out, "lljit");
+    out << ",\"missing\":[";
+    if (!available)
+    {
+        append_json_string(out, "link_shared_library");
+        out << ',';
+        append_json_string(out, "in_process_lld");
+        if (!has_text(LLJIT_NATIVE_MACOS_SYSROOT))
+        {
+            out << ',';
+            append_json_string(out, "macos_sysroot");
+        }
+    }
+    out << "]";
+    out << ",\"strict_no_external_linker\":true";
+    append_lld_probe_details(out);
+    out << ",\"message\":";
+    append_json_string(out, available
+        ? "in-process Mach-O shared-library linking is available through LLD"
+        : "in-process shared-library linking is unavailable in this lljit build; external clang++/c++ linking is disabled");
+    out << '}';
+    return {1, copy_c_string(out.str()), nullptr};
+}
+
+lljit_result_u64_t lljit_link_shared_library(
+    const char *object_path,
+    const char *shared_library_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count)
+{
+    if (!object_path || !*object_path)
+        return {0, 0, make_lljit_error_ptr("shared-library link requires a primary object path")};
+    if (!shared_library_path || !*shared_library_path)
+        return {0, 0, make_lljit_error_ptr("shared-library link requires an output path")};
+    if (extra_object_count != 0 && !extra_object_paths)
+        return {0, 0, make_lljit_error_ptr("extra object path count is non-zero but the path list is null")};
+    for (uint64_t index = 0; index < extra_object_count; ++index)
+    {
+        if (!extra_object_paths[index] || !*extra_object_paths[index])
+            return {0, 0, make_lljit_error_ptr("extra object path list contains an empty entry")};
+    }
+
+    return run_macho_lld(object_path, shared_library_path, extra_object_paths, extra_object_count, true);
 }
 
 uint64_t lljit_eh_test_throw_i64_address(void)
@@ -7810,6 +8682,12 @@ lljit_call_result_void_t lljit_call_void_0_catching(uint64_t function_address)
         function();
         return {1, 0, nullptr};
     }
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    catch (const cy_runtime_exception &ex)
+    {
+        return {0, 1, cy_runtime_exception_error(ex)};
+    }
+#endif
     catch (const std::exception &ex)
     {
         return {0, 1, exception_error("uncaught native exception: ", ex)};
@@ -7828,6 +8706,12 @@ lljit_call_result_i32_t lljit_call_i32_0_catching(uint64_t function_address)
     {
         return {1, 0, function(), nullptr};
     }
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    catch (const cy_runtime_exception &ex)
+    {
+        return {0, 1, 0, cy_runtime_exception_error(ex)};
+    }
+#endif
     catch (const std::exception &ex)
     {
         return {0, 1, 0, exception_error("uncaught native exception: ", ex)};
@@ -7846,6 +8730,12 @@ lljit_call_result_i64_t lljit_call_i64_0_catching(uint64_t function_address)
     {
         return {1, 0, function(), nullptr};
     }
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    catch (const cy_runtime_exception &ex)
+    {
+        return {0, 1, 0, cy_runtime_exception_error(ex)};
+    }
+#endif
     catch (const std::exception &ex)
     {
         return {0, 1, 0, exception_error("uncaught native exception: ", ex)};
@@ -7864,6 +8754,12 @@ lljit_call_result_ptr_t lljit_call_ptr_0_catching(uint64_t function_address)
     {
         return {1, 0, reinterpret_cast<uint64_t>(function()), nullptr};
     }
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    catch (const cy_runtime_exception &ex)
+    {
+        return {0, 1, 0, cy_runtime_exception_error(ex)};
+    }
+#endif
     catch (const std::exception &ex)
     {
         return {0, 1, 0, exception_error("uncaught native exception: ", ex)};
@@ -7882,6 +8778,12 @@ lljit_call_result_i64_t lljit_call_i64_i64_catching(uint64_t function_address, i
     {
         return {1, 0, function(arg0), nullptr};
     }
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    catch (const cy_runtime_exception &ex)
+    {
+        return {0, 1, 0, cy_runtime_exception_error(ex)};
+    }
+#endif
     catch (const std::exception &ex)
     {
         return {0, 1, 0, exception_error("uncaught native exception: ", ex)};
@@ -7900,6 +8802,12 @@ lljit_call_result_i64_t lljit_call_i64_i64_i64_catching(uint64_t function_addres
     {
         return {1, 0, function(arg0, arg1), nullptr};
     }
+#if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
+    catch (const cy_runtime_exception &ex)
+    {
+        return {0, 1, 0, cy_runtime_exception_error(ex)};
+    }
+#endif
     catch (const std::exception &ex)
     {
         return {0, 1, 0, exception_error("uncaught native exception: ", ex)};

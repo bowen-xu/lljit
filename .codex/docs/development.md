@@ -210,7 +210,7 @@ Expected current smoke output:
 ```text
 lljit smoke verification: ok
 native library: /Users/bowenxu/Codes/cy-lang/lljit/src/lljit/liblljit_native.dylib
-native ABI version: 8
+native ABI version: 14
 native package version: 0.0.0
 LLVM version: 22.1.3
 LLVM version tuple: (22, 1, 3)

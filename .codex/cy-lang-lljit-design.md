@@ -39,9 +39,11 @@ work should be justified by Cy's needs.
 
 ## 3. Cy Requirements
 
-### 3.1 Current Execution Path
+### 3.1 Legacy Execution Path
 
-Cy currently uses `llvmlite` in two different roles.
+The migration started from a Cy toolchain that used `llvmlite` in two different
+roles. This inventory is kept as the replacement checklist; it should not be
+read as the current desired implementation.
 
 Backend role, which this design replaces:
 
@@ -51,8 +53,8 @@ Backend role, which this design replaces:
   `llvmlite.binding`;
 - `cyc.support.jit_execute()` uses MCJIT through `llvmlite.binding`;
 - `cyc.support.emit_object()` emits native objects through `llvmlite.binding`;
-- `cyc.support.ensure_support_ir()` shells out to `clang` to produce
-  `support/support.ll`;
+- the removed `cyc.support.ensure_support_ir()` runtime-facing cache API shelled
+  out to `clang` to produce `support/support.ll`;
 - the native EH `cy run` fallback emits an object, links with `clang++`, and
   starts a child process.
 
@@ -67,7 +69,7 @@ but the final target is zero `llvmlite` dependency: `llvmlite.binding` leaves th
 backend path first, then `llvmlite.ir` is replaced by a Cy-owned textual or
 native IR emitter.
 
-`cyc.support.execute_linked_ir()` currently chooses:
+The legacy `cyc.support.execute_linked_ir()` path chose:
 
 - MCJIT for linked IR without Cy zero-cost EH personality;
 - native executable build through `clang` / object emission / linker when the IR
@@ -96,8 +98,8 @@ The Cy LLJIT backend must support:
 - deterministic teardown between tests;
 - native support symbols from the selected support-runtime form;
 - Cy zero-cost EH symbols and unwind metadata;
-- profiler events comparable to current `support.jit.*` and
-  `support.native_eh.*` stages;
+- profiler events for LLJIT engine creation, runtime-symbol attachment, module
+  verification, entry lookup, execution, and teardown;
 - clear failure when LLJIT capability checks fail and no explicitly allowed
   development fallback is configured.
 
@@ -126,10 +128,30 @@ Final `cy build` policy:
 - object emission happens through LLVM native APIs exposed by `lljit`;
 - executable/static/shared linking happens inside the Cy process, either through
   LLVM/LLD in-process APIs or another Cy-owned native linking layer;
+- on macOS, the intended in-process linker implementation is a conditional
+  native `lld::macho::link(...)` path compiled into `lljit_native` when LLD
+  headers and `lldCommon` / `lldMachO` libraries are available;
 - ORC/LLJIT remains the execution backend for `cy run`; file-producing build
   output may use LLVM object emission plus in-process LLD rather than LLJIT
   itself, because LLJIT links for execution in memory rather than producing a
   conventional executable file.
+- executable and shared-library outputs must not try to link against in-process
+  support-runtime addresses. They require a package-built Cy support runtime
+  object/archive artifact, installed with the `lljit` package and appended to
+  the final in-process link inputs.
+
+The staged build surface can expose native artifacts before executable linking
+is complete:
+
+- `cy build --emit object` emits a relocatable object through the native LLVM
+  object-emission backend;
+- `cy build --emit static-archive` emits the main object and wraps it with
+  dependency objects through the native archive writer;
+- `cy build --emit executable` must continue to fail clearly until an
+  in-process executable linker and a package-built Cy support runtime archive
+  exist, rather than falling back to `clang++`;
+- `cy build --emit shared-library` follows the same rule for the in-process
+  shared-library linker and support runtime archive.
 
 For `cy run`, support runtime code should be available through one of these
 efficient forms:
@@ -217,7 +239,6 @@ Primary API:
 class CyJITOptions:
     opt_level: int = 0
     require_eh: bool = False
-    allow_development_fallback: bool = False
     module_name: str = "<jit>"
 
 @dataclass(frozen=True)
@@ -226,7 +247,6 @@ class CyJITResult:
     backend: str
     used_eh: bool
     optimized: bool
-    fallback_used: bool
 
 @dataclass(frozen=True)
 class CyJITEHReport:
@@ -235,6 +255,8 @@ class CyJITEHReport:
     eh_frame_registration: bool
     platform_unwind: bool
     safe_entry: bool
+    runtime_symbols: bool
+    cy_runtime_eh: bool
     message: str
 
 def execute_linked_ir_with_lljit(
@@ -382,8 +404,8 @@ cannot be proven on the current platform.
 The backend must remove per-run support compilation and per-run support IR
 linking.
 
-Current `ensure_support_ir()` shells out to `clang` to refresh
-`support/support.ll`. That cannot remain in `cy run`.
+The removed `ensure_support_ir()` runtime-facing API shelled out to `clang` to
+refresh `support/support.ll`. That cannot return to `cy run`.
 
 Required direction:
 
@@ -393,6 +415,14 @@ Required direction:
    absolute symbols.
 3. Keep support runtime addresses stable for the lifetime of the process or the
    owning backend instance.
+
+For `cy build` file artifacts, the same support runtime source set must also be
+available as a package-built link artifact, such as
+`liblljit_cy_support_runtime.a`. This archive is not used to speed up `cy run`;
+it exists because executable/shared-library outputs need relocatable definitions
+that an in-process linker can place in the final file. A build capability report
+is not complete unless both the in-process linker and this support archive are
+present.
 
 Support code should be split by optimization need:
 
@@ -407,6 +437,9 @@ with user modules:
 
 - package-built support bitcode or object archives loaded by LLJIT;
 - pre-parsed or cached support modules owned by the backend.
+- an explicit manifest entry for each helper, including the LLVM symbol, cached
+  artifact identity, and the reason the helper must participate in IR-level
+  optimization rather than becoming an opaque native runtime symbol.
 
 Even in that case, support runtime materialization must be amortized. It must
 not parse and link the full support runtime for every `cy run`.
@@ -446,7 +479,7 @@ on `llvmlite.binding`:
 | `cyc.optimization.optimize_ir()` | LLVM pass builder via llvmlite | native C ABI optimization pipeline |
 | `cyc.support.jit_execute()` | MCJIT | ORC LLJIT run API |
 | `cyc.support.emit_object()` | target-machine object emission | native C ABI object emission |
-| `cyc.support.ensure_support_ir()` | `clang -S -emit-llvm` | build-time artifact or native runtime symbols |
+| removed `cyc.support.ensure_support_ir()` | `clang -S -emit-llvm` | build-time artifact or native runtime symbols; no runtime-facing cache API |
 | `cyc.support.execute_linked_ir()` EH path | object + `clang++` + child process | ORC LLJIT + JITLink + safe entry |
 
 The migration should add a source audit test that fails if `cyc.support` or
@@ -506,40 +539,55 @@ support.lljit.add_module
 support.lljit.lookup_entry
 support.lljit.run_entry
 support.lljit.destroy_engine
-support.lljit.development_fallback
 ```
 
 Profiler events should record:
 
-- backend selected: `lljit`, `legacy_mcjit`, or `legacy_native_exe`;
+- backend selected: `lljit`;
 - EH required;
 - LLJIT available;
 - JITLink requested;
 - EH probe result;
-- fallback reason, only when explicit development fallback is enabled;
-- whether any compiler/linker subprocess was used.
+- whether any external compiler/linker/archive subprocess was used, exposed as
+  `external_tool_subprocess=false` on mandatory in-process paths.
 
 This keeps the existing compiler profiler useful for comparing cold-start and
 runtime behavior before and after migration.
+
+The normal Cy CLI should also expose a status view for the migration state:
+
+```text
+cy lljit-status [--json] [--enforce-complete]
+```
+
+This command must reuse the same migration-status data as the audit tool. It is
+not a separate source of truth. Human output should summarize gates, remaining
+major gaps, and blocker hints; `--json` should expose the machine-readable
+status; `--enforce-complete` should return non-zero until the full migration
+status proves completion.
 
 ## 9. Implementation Plan
 
 ### Phase 0: Inventory and Guardrails
 
 - Add source-audit tests that inventory all `llvmlite.binding`, MCJIT,
-  `clang`, and `clang++` usage in Cy backend paths.
-- Add LLJIT backend behind an environment flag, for example
-  `CY_JIT_BACKEND=lljit`.
-- Keep existing paths available only as the default while the new backend is
-  incomplete; mark them as legacy in profiler output.
-- Add a `CY_JIT_BACKEND=strict-lljit` mode that fails instead of falling back.
+  and external compiler/linker/archive subprocess usage in Cy backend paths,
+  including `clang`, `clang++`, `c++`, `ld`, `ld64`, `lld`, `llvm-ar`, `ar`,
+  and `ranlib`.
+- Make LLJIT the mandatory backend target. Compatibility environment variables
+  from earlier experiments must not re-enable MCJIT, `llvmlite.binding`, or
+  external compiler/linker paths.
+- Remove legacy fallback surfaces as soon as each native replacement exists.
 
 Completion evidence:
 
 - current backend inventory is explicit and tested;
-- strict mode rejects any attempted `clang` / `clang++` run fallback;
-- existing `cy run` tests still pass with the default legacy backend while the
-  LLJIT path is being built.
+- `--enforce-no-external-build-tools` rejects compiler/linker/archive
+  subprocess usage independently from the temporary producer-codegen shim;
+- attempted external compiler/linker/archive fallback is rejected
+  unconditionally;
+- backend tests prove old selector variables are ignored rather than treated as
+  supported modes.
 
 ### Phase 1: Native LLVM Replacement for `llvmlite.binding`
 
@@ -574,8 +622,7 @@ Completion evidence:
 
 - Fibonacci and simple print examples run through LLJIT;
 - repeated in-process runs do not leak symbol collisions or stale engines;
-- `cy run` with `CY_JIT_BACKEND=strict-lljit` uses no MCJIT and no compiler
-  subprocess.
+- `cy run` uses no MCJIT and no compiler subprocess.
 
 ### Phase 3: Support Runtime Without Per-Run `clang`
 
@@ -583,10 +630,11 @@ Move support runtime availability out of the `cy run` hot path.
 
 Completion evidence:
 
-- `ensure_support_ir()` is not called from strict LLJIT `cy run`;
+- `ensure_support_ir()` is not exposed or called from `cy run`;
 - support functions are resolved through native symbols, build-time artifact, or
   embedded IR/bitcode;
-- a source audit rejects `clang` / `clang++` subprocess use from strict run mode.
+- a source audit rejects external compiler/linker/archive subprocess use from
+  run mode.
 
 ### Phase 4: Cy EH Probe
 
@@ -605,7 +653,8 @@ Completion evidence:
 - `probe_cy_eh_support()` returns structured success on supported Darwin/Linux
   targets;
 - failure reports explain the missing capability;
-- strict LLJIT mode fails clearly instead of using native executable fallback.
+- EH capability failure reports clearly instead of using native executable
+  fallback.
 
 ### Phase 5: EH `cy run` Through LLJIT
 
@@ -614,19 +663,11 @@ Route linked Cy EH programs through LLJIT when the probe passes.
 Completion evidence:
 
 - representative `try/except`, `try/finally`, rethrow, and payload tests pass
-  with `CY_JIT_BACKEND=lljit`;
+  through the default LLJIT backend;
 - no C++ exception crosses Python frames;
 - native executable fallback is not used as a normal EH strategy.
 
-### Phase 6: Make LLJIT the Default Run Backend
-
-Change backend selection:
-
-```text
-auto:
-  if LLJIT available and requirements satisfied -> LLJIT
-  else -> clear backend capability error
-```
+### Phase 6: Default Backend Hardening
 
 Completion evidence:
 
@@ -635,15 +676,12 @@ Completion evidence:
   EH programs;
 - failure modes remain understandable.
 
-### Phase 7: Remove or Retire Legacy Paths
+### Phase 7: Remove Remaining Legacy Artifacts
 
-Only after LLJIT covers non-EH and EH programs reliably:
-
-- make LLJIT the only JIT backend;
-- remove MCJIT-specific state cleanup;
-- remove native executable fallback from `cy run`;
-- keep native executable build only for `cy build` until a separate build
-  migration replaces it.
+- remove stale MCJIT-specific state cleanup;
+- remove maintenance-only support IR paths from runtime-facing APIs;
+- keep `cy build --emit executable` behind the in-process linker capability
+  boundary until the final executable/shared linker is implemented.
 
 ### Phase 8: Producer-Side `llvmlite.ir` Replacement
 
@@ -670,6 +708,33 @@ If a short transition is needed before the C++ compiler exists, keep it narrow:
 
 That transition layer should be treated as disposable scaffolding, not a second
 compiler backend.
+
+While the Python compiler still exists, the transitional `cyc.codegen.ir` shim
+must remain auditable. `tools/audit_cy_lljit_backend.py` owns the producer IR
+surface inventory and can emit both a line-oriented list and JSON summary of
+every `cyc.codegen.ir` symbol currently used by codegen, tests, and migration
+tooling. This inventory is the handoff map for the future C++ `IRBuilder<>`
+replacement; adding a new shim symbol without updating that inventory is a
+design regression. The handoff map must include the exported symbol, intended
+LLVM C++ API or construction pattern, and a coarse migration group such as
+`type`, `constant`, `module_function`, `builder`, `instruction`, `eh`, or
+`value`. The audit also provides `--enforce-producer-ir-surface`, which must
+reject star imports, non-allowlisted shim symbols, missing migration targets,
+or missing migration groups.
+
+The audit must also emit a grouped migration plan for the eventual C++ compiler
+handoff. That plan should be machine-readable and grouped by migration area so
+the work can move in coherent batches instead of by an undifferentiated list of
+nearly two thousand `llvmlite.ir` uses. The report must include the group order,
+per-group use counts, per-symbol use counts, touched files, and the target LLVM
+C++ API for each shim export. It must also split production compiler code,
+tests, and tooling, and provide ordered per-file batches with the dominant
+migration group for each file. Phase 8 implementation work should start from
+the production `cyc/codegen` batches before chasing tests and migration tools.
+The transitional Python factory boundary should mirror those groups internally
+so type construction, module/function construction, builder creation,
+constants, and EH construction can be replaced independently by the future C++
+LLVM `IRBuilder<>` implementation.
 
 Completion evidence:
 
@@ -700,7 +765,8 @@ Required tests:
 - strict mode failure when LLJIT is unavailable or EH probe fails;
 - source audit forbidding `llvmlite.binding` in `cyc.support` and
   `cyc.optimization` after backend replacement;
-- source audit forbidding `clang` / `clang++` subprocesses in strict `cy run`;
+- source audit forbidding external compiler/linker/archive subprocesses in
+  strict `cy run`;
 - source audit forbidding `llvmlite.ir` after producer-side replacement;
 - profiler event names and selected backend.
 
@@ -746,6 +812,9 @@ not chase ORC API completeness unless Cy directly needs that capability.
    - Compile/object emission should use LLVM native APIs through `lljit`.
    - Linking should happen inside the Cy process through LLVM/LLD in-process APIs
      or a Cy-owned native linking layer.
+   - On macOS, the first concrete linker path is the conditional
+     `lld::macho::link(...)` implementation inside `lljit_native`; builds
+     without LLD must report unavailable rather than spawning external tools.
    - ORC/LLJIT is the right model for `cy run` in-memory execution. File output
      for `cy build` may use LLVM object emission plus in-process LLD rather than
      LLJIT directly.

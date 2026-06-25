@@ -43,14 +43,31 @@ class CMakeBuild(build_ext):
             cmake_args.append(f"-DLLVM_DIR={llvm_dir}")
         subprocess.check_call(["cmake", "-S", str(source_dir), "-B", str(build_temp), *cmake_args])
         subprocess.check_call(["cmake", "--build", str(build_temp), "--target", "lljit_native", "--config", config])
+        if self._cy_support_runtime_sources_available(source_dir):
+            subprocess.check_call(
+                ["cmake", "--build", str(build_temp), "--target", "lljit_cy_support_runtime", "--config", config]
+            )
 
         built_lib = self._find_built_library(build_temp)
         for destination in self._native_destinations():
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(built_lib, destination)
+        built_archive = self._find_built_support_archive(build_temp, required=False)
+        if built_archive is not None:
+            for destination in self._support_archive_destinations():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(built_archive, destination)
 
     def _native_destinations(self) -> list[Path]:
         name = self._native_library_name()
+        source_destination = Path(__file__).resolve().parent / "src" / "lljit" / name
+        if self.inplace:
+            return [source_destination]
+        build_destination = Path(self.build_lib).resolve() / "lljit" / name
+        return [source_destination, build_destination]
+
+    def _support_archive_destinations(self) -> list[Path]:
+        name = self._support_archive_name()
         source_destination = Path(__file__).resolve().parent / "src" / "lljit" / name
         if self.inplace:
             return [source_destination]
@@ -66,12 +83,32 @@ class CMakeBuild(build_ext):
         return "liblljit_native.so"
 
     @staticmethod
+    def _support_archive_name() -> str:
+        if os.name == "nt":
+            return "lljit_cy_support_runtime.lib"
+        return "liblljit_cy_support_runtime.a"
+
+    @staticmethod
     def _find_built_library(build_temp: Path) -> Path:
         candidates = list(build_temp.glob("**/liblljit_native.*")) + list(build_temp.glob("**/lljit_native.dll"))
         for candidate in candidates:
             if candidate.is_file():
                 return candidate
         raise RuntimeError(f"could not find built lljit native library under {build_temp}")
+
+    @classmethod
+    def _find_built_support_archive(cls, build_temp: Path, *, required: bool) -> Path | None:
+        candidates = list(build_temp.glob(f"**/{cls._support_archive_name()}"))
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        if required:
+            raise RuntimeError(f"could not find built Cy support runtime archive under {build_temp}")
+        return None
+
+    @staticmethod
+    def _cy_support_runtime_sources_available(source_dir: Path) -> bool:
+        return (source_dir.parent / "support" / "basic_types.cpp").exists()
 
 
 class DirectInstall(setuptools_install):
@@ -166,7 +203,7 @@ setup(
     description="Python bindings and runtime helpers for LLVM ORC LLJIT",
     package_dir={"": "src"},
     packages=find_packages(where="src"),
-    package_data={"lljit": ["liblljit_native.*", "py.typed"]},
+    package_data={"lljit": ["liblljit_native.*", "liblljit_cy_support_runtime.a", "lljit_cy_support_runtime.lib", "py.typed"]},
     ext_modules=[CMakeExtension("lljit_native")],
     cmdclass={
         "build_ext": CMakeBuild,
