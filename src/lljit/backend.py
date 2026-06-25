@@ -146,6 +146,18 @@ def emit_object_file(
     Path(output_path).write_bytes(emit_object(ir, opt_level=opt_level, module_name=module_name))
 
 
+def cy_ir_builder_probe() -> str:
+    """Return minimal LLVM IR produced by the native C++ LLVM IRBuilder path.
+
+    This is a Cy producer-backend capability probe, not a general Python IR
+    construction API. It proves the native layer can construct and verify LLVM
+    IR through official C++ LLVM APIs while the full Cy producer provider is
+    still being implemented.
+    """
+
+    return take_string_result(native().lljit_cy_ir_builder_probe())
+
+
 def create_static_archive(output_path: str | Path, object_paths: Sequence[str | Path]) -> int:
     """Create a deterministic static archive from object files in-process."""
 

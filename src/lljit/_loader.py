@@ -467,6 +467,448 @@ def _load_native() -> ctypes.CDLL:
         ctypes.c_int,
     ]
     lib.lljit_emit_object.restype = BytesResult
+    lib.lljit_cy_ir_builder_probe.restype = StringResult
+    lib.lljit_cy_ir_context_create.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_context_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_context_destroy.restype = None
+    lib.lljit_cy_ir_type_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_destroy.restype = None
+    lib.lljit_cy_ir_value_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_value_destroy.restype = None
+    lib.lljit_cy_ir_module_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_module_destroy.restype = None
+    lib.lljit_cy_ir_block_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_block_destroy.restype = None
+    lib.lljit_cy_ir_builder_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_builder_destroy.restype = None
+    lib.lljit_cy_ir_int_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_int_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_float_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_float_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_double_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_double_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_pointer_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_pointer_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_array_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_array_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_literal_struct_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_literal_struct_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_void_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_void_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_type_arg_count.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_function_type_arg_count.restype = U64Result
+    lib.lljit_cy_ir_function_type_arg_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_type_arg_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_type_return_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_type_return_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_module_create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_module_create.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_module_set_triple.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_module_set_triple.restype = ctypes.c_int
+    lib.lljit_cy_ir_module_ir.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_module_ir.restype = StringResult
+    lib.lljit_cy_ir_module_find_global.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_module_find_global.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_module_get_global.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_module_get_global.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_int.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_int.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_null.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_null.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_float.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_float.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_create.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_arg_count.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_function_arg_count.restype = U64Result
+    lib.lljit_cy_ir_function_arg.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_arg.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_arg_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_arg_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_function_return_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_return_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_global_variable_create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_global_variable_create.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_value_set_linkage.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_value_set_linkage.restype = ctypes.c_int
+    lib.lljit_cy_ir_function_set_personality.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_set_personality.restype = ctypes.c_int
+    lib.lljit_cy_ir_global_set_constant.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_global_set_constant.restype = ctypes.c_int
+    lib.lljit_cy_ir_global_set_initializer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_global_set_initializer.restype = ctypes.c_int
+    lib.lljit_cy_ir_append_basic_block.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_append_basic_block.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_block_name.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_block_name.restype = StringResult
+    lib.lljit_cy_ir_block_is_terminated.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_block_is_terminated.restype = U64Result
+    lib.lljit_cy_ir_builder_at.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_at.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_position_at_end.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_position_at_end.restype = ctypes.c_int
+    lib.lljit_cy_ir_builder_current_block.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_current_block.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_current_function.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_current_function.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_return.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_return.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_return_void.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_return_void.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_unreachable.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_unreachable.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_branch.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_branch.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_conditional_branch.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_conditional_branch.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_switch.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_switch.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_switch_add_case.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_switch_add_case.restype = ctypes.c_int
+    lib.lljit_cy_ir_builder_alloca.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_alloca.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_load.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_load.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_store.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_store.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_bitcast.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_bitcast.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_gep.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_gep.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_extract_value.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_extract_value.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_insert_value.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_insert_value.restype = ctypes.c_void_p
+    for _cy_ir_binary_name in (
+        "add",
+        "sub",
+        "mul",
+        "fadd",
+        "fsub",
+        "fmul",
+        "fdiv",
+        "sdiv",
+        "udiv",
+        "srem",
+        "urem",
+        "and",
+        "or",
+        "xor",
+        "shl",
+        "lshr",
+        "ashr",
+    ):
+        _cy_ir_binary = getattr(lib, f"lljit_cy_ir_builder_{_cy_ir_binary_name}")
+        _cy_ir_binary.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        _cy_ir_binary.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_not.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_not.restype = ctypes.c_void_p
+    for _cy_ir_cmp_name in (
+        "icmp_signed",
+        "icmp_unsigned",
+        "fcmp_ordered",
+    ):
+        _cy_ir_cmp = getattr(lib, f"lljit_cy_ir_builder_{_cy_ir_cmp_name}")
+        _cy_ir_cmp.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        _cy_ir_cmp.restype = ctypes.c_void_p
+    for _cy_ir_cast_name in (
+        "inttoptr",
+        "ptrtoint",
+        "zext",
+        "sext",
+        "trunc",
+        "sitofp",
+        "uitofp",
+        "fptrunc",
+        "fpext",
+    ):
+        _cy_ir_cast = getattr(lib, f"lljit_cy_ir_builder_{_cy_ir_cast_name}")
+        _cy_ir_cast.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        _cy_ir_cast.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_select.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_select.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_phi.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_phi.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_phi_add_incoming.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_phi_add_incoming.restype = ctypes.c_int
+    lib.lljit_cy_ir_builder_call.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_call.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_invoke.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_invoke.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_builder_landingpad.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_landingpad.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_landingpad_add_catch_clause.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_landingpad_add_catch_clause.restype = ctypes.c_int
+    lib.lljit_cy_ir_builder_resume.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_resume.restype = ctypes.c_void_p
     lib.lljit_create_static_archive.argtypes = [
         ctypes.c_char_p,
         ctypes.POINTER(ctypes.c_char_p),

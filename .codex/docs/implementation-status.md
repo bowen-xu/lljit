@@ -57,11 +57,79 @@ but that file belongs to the deprecated public-package completeness plan.
   imported without activating the transitional producer shim, leaving room for
   a C++ producer backend to be injected later.
 - The migration status JSON now includes `capabilities.producer_backend`, a
-  provider-selection report produced without instantiating the provider. It
-  records the selected `CY_LLJIT_PRODUCER_BACKEND` value, provider cache key,
-  native-replacement status, and the explicit `native_ir_provider` gap when the
-  default producer is still llvmlite-backed or `native` is selected before the
-  C++ producer exists.
+  provider-selection report that records the selected
+  `CY_LLJIT_PRODUCER_BACKEND` value, provider cache key, native-replacement
+  status, and the remaining producer gap. The llvmlite default still reports
+  `native_ir_provider` as missing. Selecting `native` now instantiates a
+  `NativeIRProviderSkeleton` and reports `native_ir_provider_methods` as the
+  remaining gap, so the cutover boundary exists without pretending the C++
+  producer is complete.
+- The `lljit` native layer now exposes `cy_ir_builder_probe()`, a narrow
+  capability probe that constructs and verifies a minimal `i64 @main()`
+  module through LLVM's C++ `LLVMContext` / `Module` / `IRBuilder<>` APIs. The
+  Cy producer registry reports this under
+  `capabilities.producer_backend.native_cpp_ir_builder_probe` when
+  `CY_LLJIT_PRODUCER_BACKEND=native` is selected. This proves the intended C++
+  IR construction route without exposing a general Python `lljit.ir` clone, and
+  it does not mark the native producer provider as available.
+- `cyc.codegen.native_ir_provider.NativeIRProviderSkeleton` is now the concrete
+  native producer cutover object. It now implements the first real C++ producer
+  method slices through native opaque handles: `int_type`, `pointer_type`,
+  `array_type`, `literal_struct_type`, `void_type`, `function_type`, `module`,
+  `set_module_triple`, `module_ir`, integer `constant`, `function`,
+  `function_type_arg_types`, `function_type_return_type`, `function_args`,
+  `function_arg_types`, `function_return_type`, `find_global`, `get_global`,
+  `global_variable`, `set_linkage`, `set_global_constant`, `set_initializer`,
+  `append_basic_block`, `block_name`, `block_is_terminated`, `builder_at`,
+  `builder_position_at_end`, `builder_current_block`,
+  `builder_current_function`, `builder_return`, `builder_return_void`,
+  `builder_unreachable`, `builder_branch`, `builder_add`, `builder_sub`,
+  `builder_mul`, `builder_sdiv`, `builder_udiv`, `builder_srem`,
+  `builder_urem`, `builder_and_`, `builder_or_`, `builder_xor`, `builder_shl`,
+  `builder_lshr`, `builder_ashr`, and `builder_not_`. These slices
+  can build and verify a minimal `i64 @main()` returning `42`, an internal
+  constant global initialized to `42`, function metadata/global lookup, integer
+  arithmetic/bitwise/shift expressions, simple branch-to-`ret void` control
+  flow, conditional branch diamond control flow, block
+  introspection/insertion-point movement, and basic local-memory IR through
+  `builder_alloca`, `builder_store`, and
+  `builder_load` for alloca/global pointer values. The builder pointer slice now
+  also covers `builder_bitcast` and `builder_gep`; the native value handles carry
+  minimal pointee-type metadata so LLVM opaque-pointer GEP/load calls can be
+  formed without exposing a Python `lljit.ir` type system. Integer comparison
+  and cast lowering now covers `builder_icmp_signed`, `builder_icmp_unsigned`,
+  `builder_inttoptr`, `builder_ptrtoint`, `builder_zext`, `builder_sext`, and
+  `builder_trunc`, giving the native producer enough surface for basic
+  condition values and integer width/pointer conversions. Floating-point
+  producer coverage now includes `float_type`, `double_type`, floating
+  constants, `builder_fadd`, `builder_fsub`, `builder_fmul`, `builder_fdiv`,
+  ordered `builder_fcmp_ordered`, `builder_sitofp`, `builder_uitofp`,
+  `builder_fptrunc`, and `builder_fpext`. Branchless choice and
+  SSA join lowering now covers `builder_select` and `builder_phi`; native PHI
+  handles provide the same `.add_incoming(value, block)` shape that existing
+  llvmlite-backed codegen uses, keeping the provider cutover localized.
+  Function calls now cover `builder_call` for direct `Function` values and
+  function-pointer values carrying function-type metadata from `pointer_type`,
+  `bitcast`, or `inttoptr`. Aggregate field projection and rebuild now covers
+  `builder_extract_value` and `builder_insert_value`, moving tuple, string,
+  callable, vref, variant, landingpad, and type-object aggregate operations
+  closer to the native C++ producer path. EH cleanup control flow now covers
+  native `builder_invoke`, `builder_landingpad(cleanup=True)`,
+  `builder_resume`, and `function_set_personality`, so a minimal
+  invoke-to-cleanup-landingpad-resume slice is verifier-clean without relying on
+  post-printed personality string injection. The native provider now also
+  supports `constant(pointer_type, None)` and `catch_clause(value)` through
+  `LandingPadInst::addClause`, covering the catch-all
+  `landingpad ... catch ptr null` shape used by Cy EH. Typed catch clauses that
+  require runtime typeinfo globals still depend on the existing global/typeinfo
+  lowering paths. Switch lowering now covers native `builder_switch` and
+  `SwitchInst::addCase`, matching the existing `.add_case(constant, block)`
+  shape used by Cy catch dispatch. Remaining methods still raise a
+  method-specific
+  `NativeIRProviderNotImplementedError` that includes the planned LLVM C++
+  target from the provider contract map. This keeps future work method-by-method
+  and prevents a registry-level `NotImplementedError` from hiding which
+  producer API still needs implementation.
 - `python tools/audit_cy_lljit_backend.py --enforce-current-inventory
   --enforce-producer-ir-surface --enforce-no-external-build-tools
   --enforce-no-support-ir-hot-path
@@ -363,7 +431,7 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   protocols: `IRBackendTypeProvider`, `IRBackendModuleProvider`,
   `IRBackendBuilderProvider`, `IRBackendConstantProvider`, and
   `IRBackendEHProvider`. The status audit follows inherited protocol methods, so
-  the total provider contract is 81 methods while future native producer
+  the total provider contract is 85 methods while future native producer
   work can replace one coherent construction group at a time.
 - The transitional `LLVMLiteIRBackendProvider` implementation mirrors the same
   groups through `LLVMLiteIRTypeProviderMixin`,
@@ -454,9 +522,15 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   destructor/constructor calls, container helper calls, and indirect function
   pointer calls to `llvm::IRBuilder<>::CreateCall(...)` for the future C++
   producer. `rg "self\._builder\.call\(" cyc/codegen` now has no production
-  hits. A few local `builder.call(...)` uses remain where a temporary builder is
-  passed explicitly and should be migrated with the same factory helper in a
-  separate cleanup.
+  hits, and local temporary-builder trap/noreturn calls in
+  `cyc.codegen.functions` also route through `_call(..., builder=builder)`.
+- EH and switch terminator construction is also inside the provider boundary.
+  `LLVMIRFactoryMixin` now exposes `_invoke(...)`, `_landingpad(...)`,
+  `_resume(...)`, and `_switch(...)`, backed by matching provider methods. These
+  map zero-cost EH invokes, landingpads, resume terminators, and catch-dispatch
+  switches to the corresponding future C++ `llvm::IRBuilder<>` construction
+  calls. `rg "self\._builder\.(invoke|landingpad|resume|switch)\("
+  cyc/codegen` now has no production hits.
 - Scalar arithmetic, bitwise, and comparison instruction construction is also
   inside the provider boundary. `LLVMIRFactoryMixin` now exposes integer and
   floating arithmetic helpers (`_add`, `_sub`, `_mul`, `_sdiv`, `_udiv`,
@@ -1457,20 +1531,32 @@ user-facing percentage stays tied to the status audit.
 
 ## Next Implementation Priorities
 
-1. Implement the missing in-process executable/shared linker API so
+1. Continue replacing `NativeIRProviderSkeleton`'s method-specific failures with
+   real C++ producer implementations through the planned compiler/provider path
+   using LLVM's official `IRBuilder<>` APIs. The first type/module/function/
+   return slice, pointer/aggregate/global variable slice, function metadata and
+   lookup slice, and basic integer arithmetic/branch control-flow slice are
+   implemented, and the first memory slice now covers alloca/store/load for
+   typed local/global pointers; builder-level bitcast/GEP is also implemented.
+   Integer comparisons, integer/pointer casts, integer div/rem/shift/not,
+   select/PHI, call, aggregate extract/insert, conditional branch, block
+   introspection/positioning, cleanup-only EH control flow, null pointer
+   constants, landingpad catch-all clauses, switch lowering, and floating-point
+   numeric lowering are implemented. The next coherent batches are typed EH
+   catch/typeinfo validation and constant expressions.
+   This must not grow into a
+   large generic Python `lljit.ir` clone.
+2. Implement the missing in-process executable/shared linker API so
    `cy build --emit executable` can produce final runnable artifacts instead of
    failing at the current in-process LLD/Cy linker capability gap. Native object
    and static archive outputs are already wired through the CLI.
-2. Keep support runtime tiering strict: inline primitives remain codegen-emitted
+3. Keep support runtime tiering strict: inline primitives remain codegen-emitted
    `alwaysinline` IR, ordinary runtime support remains native symbols, and any
    future IR-level helper fragments must be cached/package-built rather than
    linked from `support.ll` on the hot path.
-3. Add broader Cy-shaped EH validation fixtures only where they exercise real
+4. Add broader Cy-shaped EH validation fixtures only where they exercise real
    LLJIT semantics, especially remaining edge cases around
    error reporting and complex cleanup graphs before declaring the LLJIT backend
    complete. The current integration suite already covers personality,
    throw/catch, cleanup/resume, rethrow, local destructor cleanup, user payload
    preservation, and uncaught safe-entry reporting.
-4. After the backend is stable, replace `cyc.codegen`'s `llvmlite.ir` producer
-   dependency through the planned C++ compiler path using LLVM's official C++
-   `IRBuilder<>` APIs; avoid building a large Python IRBuilder clone.

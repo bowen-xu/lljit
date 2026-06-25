@@ -136,6 +136,13 @@ class BackendTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             lljit.emit_object("not llvm ir", opt_level=2)
 
+    def test_cy_ir_builder_probe_uses_native_cpp_irbuilder(self) -> None:
+        probe_ir = lljit.cy_ir_builder_probe()
+
+        self.assertIn('source_filename = "cy_ir_builder_probe"', probe_ir)
+        self.assertIn("define i64 @main()", probe_ir)
+        self.assertIn("ret i64 42", probe_ir)
+
     def test_create_static_archive_writes_loadable_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             object_path = Path(tmp) / "dependency_answer.o"
