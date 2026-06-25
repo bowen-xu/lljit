@@ -8,11 +8,18 @@ endif()
 
 project(lljit VERSION "${CMAKE_MATCH_1}" LANGUAGES C CXX)
 
+if(NOT DEFINED LLVM_DIR AND DEFINED ENV{LLVM_DIR})
+  set(LLVM_DIR "$ENV{LLVM_DIR}" CACHE PATH "Path to LLVMConfig.cmake")
+endif()
 if(NOT DEFINED LLVM_DIR AND EXISTS "/opt/homebrew/opt/llvm/lib/cmake/llvm/LLVMConfig.cmake")
   set(LLVM_DIR "/opt/homebrew/opt/llvm/lib/cmake/llvm" CACHE PATH "Path to LLVMConfig.cmake")
 endif()
 
-set(LLJIT_LLD_ROOT "" CACHE PATH "Optional root directory for LLD headers, libraries, and CMake package")
+set(_LLJIT_LLD_ROOT_DEFAULT "")
+if(DEFINED ENV{LLJIT_LLD_ROOT})
+  set(_LLJIT_LLD_ROOT_DEFAULT "$ENV{LLJIT_LLD_ROOT}")
+endif()
+set(LLJIT_LLD_ROOT "${_LLJIT_LLD_ROOT_DEFAULT}" CACHE PATH "Optional root directory for LLD headers, libraries, and CMake package")
 if(LLJIT_LLD_ROOT AND NOT DEFINED lld_DIR AND EXISTS "${LLJIT_LLD_ROOT}/lib/cmake/lld/lldConfig.cmake")
   set(lld_DIR "${LLJIT_LLD_ROOT}/lib/cmake/lld" CACHE PATH "Path to lldConfig.cmake")
 endif()
@@ -52,6 +59,9 @@ if(NOT LLJIT_LLVM_CONFIG_EXECUTABLE)
   set(LLJIT_LLVM_CONFIG_EXECUTABLE "")
 endif()
 
+if(NOT DEFINED LLJIT_LLD_INCLUDE_DIR AND DEFINED ENV{LLJIT_LLD_INCLUDE_DIR})
+  set(LLJIT_LLD_INCLUDE_DIR "$ENV{LLJIT_LLD_INCLUDE_DIR}" CACHE PATH "Path to LLD include directory")
+endif()
 find_path(LLJIT_LLD_INCLUDE_DIR
   NAMES lld/Common/Driver.h
   HINTS
@@ -64,6 +74,12 @@ if(NOT LLJIT_LLD_INCLUDE_DIR)
   set(LLJIT_LLD_INCLUDE_DIR "")
 endif()
 
+if(NOT DEFINED LLJIT_LLD_COMMON_LIBRARY AND DEFINED ENV{LLJIT_LLD_COMMON_LIBRARY})
+  set(LLJIT_LLD_COMMON_LIBRARY "$ENV{LLJIT_LLD_COMMON_LIBRARY}" CACHE FILEPATH "Path to lldCommon library")
+endif()
+if(NOT DEFINED LLJIT_LLD_MACHO_LIBRARY AND DEFINED ENV{LLJIT_LLD_MACHO_LIBRARY})
+  set(LLJIT_LLD_MACHO_LIBRARY "$ENV{LLJIT_LLD_MACHO_LIBRARY}" CACHE FILEPATH "Path to lldMachO library")
+endif()
 find_library(LLJIT_LLD_COMMON_LIBRARY
   NAMES lldCommon
   HINTS

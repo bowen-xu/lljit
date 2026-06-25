@@ -127,6 +127,20 @@ On this machine `setup.py` defaults to Homebrew LLVM at `/opt/homebrew/opt/llvm/
 LLVM_DIR=/path/to/llvm/lib/cmake/llvm python setup.py install
 ```
 
+If using an LLVM build that ships LLD headers and libraries, provide them with
+environment variables before rebuilding. `setup.py` forwards these values to
+CMake:
+
+```bash
+LLJIT_LLD_ROOT=/path/to/lld/install \
+  python setup.py build_ext --inplace
+
+LLJIT_LLD_INCLUDE_DIR=/path/to/lld/include \
+LLJIT_LLD_COMMON_LIBRARY=/path/to/liblldCommon.a \
+LLJIT_LLD_MACHO_LIBRARY=/path/to/liblldMachO.a \
+  python setup.py build_ext --inplace
+```
+
 Uninstall from the same Python environment:
 
 ```bash

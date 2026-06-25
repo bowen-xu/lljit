@@ -18,6 +18,23 @@ def _read_package_version() -> str:
     return namespace["__version__"]
 
 
+def _cmake_define_args_from_env() -> list[str]:
+    """Return CMake ``-D`` arguments for externally supplied LLVM/LLD paths."""
+
+    args: list[str] = []
+    for name in (
+        "LLVM_DIR",
+        "LLJIT_LLD_ROOT",
+        "LLJIT_LLD_INCLUDE_DIR",
+        "LLJIT_LLD_COMMON_LIBRARY",
+        "LLJIT_LLD_MACHO_LIBRARY",
+    ):
+        value = os.environ.get(name)
+        if value:
+            args.append(f"-D{name}={value}")
+    return args
+
+
 class CMakeExtension(Extension):
     def __init__(self, name: str) -> None:
         super().__init__(name, sources=[])
@@ -38,9 +55,7 @@ class CMakeBuild(build_ext):
         cmake_args = [
             f"-DCMAKE_BUILD_TYPE={config}",
         ]
-        llvm_dir = os.environ.get("LLVM_DIR")
-        if llvm_dir:
-            cmake_args.append(f"-DLLVM_DIR={llvm_dir}")
+        cmake_args.extend(_cmake_define_args_from_env())
         subprocess.check_call(["cmake", "-S", str(source_dir), "-B", str(build_temp), *cmake_args])
         subprocess.check_call(["cmake", "--build", str(build_temp), "--target", "lljit_native", "--config", config])
         if self._cy_support_runtime_sources_available(source_dir):
@@ -197,18 +212,30 @@ class DirectUninstall(Command):
         return dirs
 
 
-setup(
-    name="lljit",
-    version=_read_package_version(),
-    description="Python bindings and runtime helpers for LLVM ORC LLJIT",
-    package_dir={"": "src"},
-    packages=find_packages(where="src"),
-    package_data={"lljit": ["liblljit_native.*", "liblljit_cy_support_runtime.a", "lljit_cy_support_runtime.lib", "py.typed"]},
-    ext_modules=[CMakeExtension("lljit_native")],
-    cmdclass={
-        "build_ext": CMakeBuild,
-        "install": DirectInstall,
-        "uninstall": DirectUninstall,
-    },
-    python_requires=">=3.10",
-)
+def main() -> None:
+    setup(
+        name="lljit",
+        version=_read_package_version(),
+        description="Python bindings and runtime helpers for LLVM ORC LLJIT",
+        package_dir={"": "src"},
+        packages=find_packages(where="src"),
+        package_data={
+            "lljit": [
+                "liblljit_native.*",
+                "liblljit_cy_support_runtime.a",
+                "lljit_cy_support_runtime.lib",
+                "py.typed",
+            ]
+        },
+        ext_modules=[CMakeExtension("lljit_native")],
+        cmdclass={
+            "build_ext": CMakeBuild,
+            "install": DirectInstall,
+            "uninstall": DirectUninstall,
+        },
+        python_requires=">=3.10",
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -710,17 +710,29 @@ That transition layer should be treated as disposable scaffolding, not a second
 compiler backend.
 
 While the Python compiler still exists, the transitional `cyc.codegen.ir` shim
-must remain auditable. `tools/audit_cy_lljit_backend.py` owns the producer IR
-surface inventory and can emit both a line-oriented list and JSON summary of
-every `cyc.codegen.ir` symbol currently used by codegen, tests, and migration
-tooling. This inventory is the handoff map for the future C++ `IRBuilder<>`
-replacement; adding a new shim symbol without updating that inventory is a
-design regression. The handoff map must include the exported symbol, intended
-LLVM C++ API or construction pattern, and a coarse migration group such as
-`type`, `constant`, `module_function`, `builder`, `instruction`, `eh`, or
-`value`. The audit also provides `--enforce-producer-ir-surface`, which must
-reject star imports, non-allowlisted shim symbols, missing migration targets,
-or missing migration groups.
+must remain auditable, but production codegen, unit tests, and migration tooling
+must not depend on its symbols. The production `llvmlite.ir` dependency is
+isolated in `cyc.codegen.llvmlite_ir_provider`, which is the provider object to
+replace with the future C++ producer. Source-only handoff metadata lives in
+`cyc.codegen.ir_migration_manifest`, not in the runtime shim; importing the
+manifest must not import `cyc.codegen.ir`, `cyc.codegen.llvmlite_ir_provider`,
+or `llvmlite.ir`. Directly importing `cyc.codegen.ir` must also avoid loading
+the llvmlite-backed provider; the provider may only be created lazily if a
+legacy factory is actually called. `tools/audit_cy_lljit_backend.py` owns the
+producer IR surface inventory and can emit both a line-oriented list and JSON
+summary; the expected active symbol-use and shim-import inventories are now
+empty. Adding a new shim symbol use or runtime shim import without updating that
+inventory is a design regression. The shim's public surface must stay
+factory-only while it exists: exported symbols are Cy-owned `create_*`
+functions, not raw llvmlite
+constructor classes. The manifest handoff map must include the exported factory
+symbol, intended LLVM C++ API or construction pattern, and a coarse migration
+group. The current allowed groups are `type`, `constant`, `module_function`,
+`builder`, `eh`, and `provider`; raw `instruction`/`value` groups must not be
+reintroduced into the public shim surface. The audit also provides
+`--enforce-producer-ir-surface`, which must reject star imports,
+non-allowlisted shim symbols, non-factory shim exports, missing migration
+targets, or missing migration groups.
 
 The audit must also emit a grouped migration plan for the eventual C++ compiler
 handoff. That plan should be machine-readable and grouped by migration area so
@@ -731,10 +743,85 @@ C++ API for each shim export. It must also split production compiler code,
 tests, and tooling, and provide ordered per-file batches with the dominant
 migration group for each file. Phase 8 implementation work should start from
 the production `cyc/codegen` batches before chasing tests and migration tools.
-The transitional Python factory boundary should mirror those groups internally
-so type construction, module/function construction, builder creation,
-constants, and EH construction can be replaced independently by the future C++
-LLVM `IRBuilder<>` implementation.
+The transitional Python factory boundary mirrors those groups internally so
+type construction, module/function construction, builder creation, constants,
+and EH construction can be replaced independently by the future C++ LLVM
+`IRBuilder<>` implementation. The `IRBackendProvider` contract is the expected
+replacement seam: the current default provider is llvmlite-backed, but the
+final C++ producer should implement the same construction concepts with LLVM C++
+objects rather than expanding Python's shim surface. The aggregate provider
+contract is deliberately composed from smaller group protocols:
+`IRBackendTypeProvider`, `IRBackendModuleProvider`,
+`IRBackendBuilderProvider`, `IRBackendConstantProvider`, and
+`IRBackendEHProvider`. A future native producer can therefore replace and test
+one coherent construction group at a time while still satisfying the aggregate
+`IRBackendProvider` expected by current codegen.
+
+Providers must also expose a stable cache discriminator so compiler IR caches
+are keyed by producer backend/configuration, not by incidental Python object
+identity. The default provider selection policy lives behind
+`cyc.codegen.ir_backend_registry` and is selected with
+`CY_LLJIT_PRODUCER_BACKEND`; the current supported value is `llvmlite`, while
+`native` is reserved for the future C++ producer cutover and must fail
+explicitly until implemented. The compiler cache key must include the selected
+default provider cache key even when no provider object is explicitly injected.
+Migration status must also expose this producer selection as a capability
+report so `native` misconfiguration or the still-missing C++ provider is visible
+without instantiating the llvmlite-backed provider.
+The contract also owns final module serialization through `module_ir()`, so
+codegen does not assume that a backend module can always be rendered by Python
+`str(module)`. Target triple assignment and module global lookup must also pass
+through this provider boundary (`set_module_triple()`,
+`get_global()`, and `find_global()`), keeping module ownership semantics out of
+feature-specific codegen mixins. Constant/function/global bitcasts must use the
+same boundary through `bitcast_value()`, mapping to
+`llvm::ConstantExpr::getBitCast(...)` rather than direct llvmlite value methods.
+Symbol attributes are also owned by the provider boundary: feature-specific
+codegen must call `set_linkage()`, `set_global_constant()`, and
+`set_initializer()` instead of assigning llvmlite-specific `.linkage`,
+`.global_constant`, or `.initializer` fields. Those calls map to
+`llvm::GlobalValue::setLinkage(...)`,
+`llvm::GlobalVariable::setConstant(...)`, and
+`llvm::GlobalVariable::setInitializer(...)` in the future C++ producer. Basic
+block creation is likewise routed through the boundary with
+`append_basic_block()`, mapping to `llvm::BasicBlock::Create(context, name,
+function)` instead of feature mixins calling llvmlite
+`Function.append_basic_block(...)` directly. Constant GEP expressions used for
+global table initializers use `gep_value()`, mapping to
+`llvm::ConstantExpr::getGetElementPtr(...)`, so vtable and witness-table code
+does not depend on llvmlite value helper methods. Reading LLVM function
+parameters uses `function_args()`, mapping to iteration over
+`llvm::Function::args()`, instead of feature mixins depending on llvmlite's
+`Function.args` container API. Reading LLVM function parameter types uses
+`function_arg_types()`, mapping to
+`llvm::Function::getFunctionType()->params()`, instead of depending on
+llvmlite's `Function.function_type.args` shape. Reading LLVM function return
+types uses `function_return_type()`, mapping to
+`llvm::Function::getFunctionType()->getReturnType()`, instead of depending on
+llvmlite's `Function.function_type.return_type` layout. Direct `FunctionType`
+shape reads use `function_type_arg_types()` and
+`function_type_return_type()`, mapping to `llvm::FunctionType::params()` and
+`llvm::FunctionType::getReturnType()`, so callable/vref/EH code does not depend
+on llvmlite's `FunctionType.args` or `FunctionType.return_type` fields. Builder
+state reads use `_current_block()`, `_current_function()`,
+`_block_is_terminated()`, and `_block_name()`, mapping llvmlite
+`builder.block`, `builder.function` / `builder.block.function`,
+`block.is_terminated`, and `block.name` reads to `llvm::IRBuilder<>::GetInsertBlock()`,
+`llvm::IRBuilder<>::GetInsertBlock()->getParent()`,
+`llvm::BasicBlock::getTerminator()`, and `llvm::BasicBlock::getName()`.
+Control-flow terminators use `_branch()`, `_cbranch()`, `_ret()`,
+`_ret_void()`, and `_unreachable()`, mapping llvmlite builder calls to
+`llvm::IRBuilder<>::CreateBr(...)`,
+`llvm::IRBuilder<>::CreateCondBr(...)`, `llvm::IRBuilder<>::CreateRet(...)`,
+`llvm::IRBuilder<>::CreateRetVoid()`, and
+`llvm::IRBuilder<>::CreateUnreachable()`.
+Builder-level pointer casts and address calculations use `_bitcast()` and
+`_gep()`, backed by `builder_bitcast()` and `builder_gep()` on the provider
+contract. They map llvmlite instruction-builder calls to
+`llvm::IRBuilder<>::CreateBitCast(...)` and
+`llvm::IRBuilder<>::CreateGEP(...)`, so feature-specific emitters do not depend
+on the concrete Python builder object's method surface for pointer adjustment,
+runtime pointer coercion, string loops, or container/vref addressing.
 
 Completion evidence:
 

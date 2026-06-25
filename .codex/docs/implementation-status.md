@@ -46,14 +46,22 @@ but that file belongs to the deprecated public-package completeness plan.
   cache API left in `cyc.support`.
 - `tests/unit/test_cy_lljit_backend_audit.py` records the current inventory shape
   without treating legacy paths as the final state. The current enforced
-  inventory is exactly one producer-side hit: `cyc/codegen/ir.py` importing
-  `llvmlite.ir` as the transitional Python codegen shim.
+  inventory is exactly one producer-side hit:
+  `cyc/codegen/llvmlite_ir_provider.py` importing `llvmlite.ir` as the
+  transitional Python producer backend provider.
 - The status audit also runs an import-time isolation probe in fresh Python
-  subprocesses. Importing `cyc.compiler`, `cyc.codegen.llvm_gen`, and
-  `cyc.codegen.ir_factory` must not load `cyc.codegen.ir`,
-  `cyc.codegen.llvmlite_ir_provider`, or `llvmlite.ir`. This proves the current
-  provider boundary can be imported without activating the transitional producer
-  shim, leaving room for a C++ producer backend to be injected later.
+  subprocesses. Importing `cyc.compiler`, `cyc.codegen.llvm_gen`,
+  `cyc.codegen.ir_factory`, and `cyc.codegen.ir_backend_registry` must not load
+  `cyc.codegen.ir`, `cyc.codegen.llvmlite_ir_provider`, or `llvmlite.ir`. This
+  proves the current provider boundary and default-provider registry can be
+  imported without activating the transitional producer shim, leaving room for
+  a C++ producer backend to be injected later.
+- The migration status JSON now includes `capabilities.producer_backend`, a
+  provider-selection report produced without instantiating the provider. It
+  records the selected `CY_LLJIT_PRODUCER_BACKEND` value, provider cache key,
+  native-replacement status, and the explicit `native_ir_provider` gap when the
+  default producer is still llvmlite-backed or `native` is selected before the
+  C++ producer exists.
 - `python tools/audit_cy_lljit_backend.py --enforce-current-inventory
   --enforce-producer-ir-surface --enforce-no-external-build-tools
   --enforce-no-support-ir-hot-path
@@ -335,66 +343,217 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   `lljit.default_triple()` facade. Producer-codegen audit findings now represent
   the remaining `llvmlite.ir` builder dependency rather than scattered
   `llvmlite.binding` use.
-- `cyc.codegen.ir` is now the single producer-side `llvmlite.ir` compatibility
-  boundary. The codegen mixins import `from cyc.codegen import ir as ll` instead
-  of importing `llvmlite.ir` directly. This does not remove the Python IR
-  builder dependency yet, but it makes the remaining producer-side replacement a
-  single module boundary rather than 20+ scattered imports.
+- `cyc.codegen.llvmlite_ir_provider` is now the single production
+  `llvmlite.ir` adapter. Production codegen no longer imports the transitional
+  `cyc.codegen.ir` shim. That shim remains only as an auditable legacy facade
+  while the Python compiler exists; direct shim import now loads only the
+  source-only migration manifest and creates the default provider lazily through
+  `cyc.codegen.ir_backend_registry` when a legacy factory is called. Current
+  production code, unit tests, and migration tooling no longer import it at
+  runtime. This does not remove the Python IR builder dependency yet, but it
+  keeps the remaining producer-side replacement at one provider boundary rather
+  than scattered
+  feature mixins.
 - The compatibility boundary now exposes an explicit allowlist of the IR builder
   names currently used by Python codegen and tests instead of forwarding
   arbitrary `llvmlite.ir` attributes through `__getattr__`. New producer-side IR
   API usage must update this list, keeping the eventual C++ `IRBuilder<>`
   migration surface measurable.
+- The aggregate `IRBackendProvider` contract is now composed from migration-group
+  protocols: `IRBackendTypeProvider`, `IRBackendModuleProvider`,
+  `IRBackendBuilderProvider`, `IRBackendConstantProvider`, and
+  `IRBackendEHProvider`. The status audit follows inherited protocol methods, so
+  the total provider contract is 81 methods while future native producer
+  work can replace one coherent construction group at a time.
+- The transitional `LLVMLiteIRBackendProvider` implementation mirrors the same
+  groups through `LLVMLiteIRTypeProviderMixin`,
+  `LLVMLiteIRModuleProviderMixin`, `LLVMLiteIRBuilderProviderMixin`,
+  `LLVMLiteIRConstantProviderMixin`, and `LLVMLiteIREHProviderMixin`. This keeps
+  the remaining llvmlite-backed provider internally decomposed along the same
+  seams the future C++ producer must replace.
 - Non-allowlisted backend classes such as `AllocaInstr`, `CatchClause`, `Type`,
   and `Value` are no longer exported as public `cyc.codegen.ir` module
-  attributes. Internal type predicates continue to access them through the
-  private `backend_classes()` dispatch table, and EH code uses
-  `create_catch_clause()` instead of the raw class constructor.
+  attributes. The llvmlite-backed provider owns the raw backend class dispatch
+  table used by internal type predicates, and EH landingpad catch construction
+  is kept behind the provider `catch_clause()` contract instead of a public shim
+  constructor.
+- Module-level symbol attributes are now routed through the provider/factory
+  boundary. Feature-specific codegen uses `_set_linkage()`,
+  `_set_global_constant()`, and `_set_initializer()` instead of assigning
+  llvmlite `.linkage`, `.global_constant`, or `.initializer` fields directly;
+  the provider contract maps these calls to the corresponding
+  `llvm::GlobalValue` / `llvm::GlobalVariable` setters for the future C++
+  producer.
+- Basic block creation is also provider-owned. Production codegen calls
+  `_append_basic_block(function, name)` instead of invoking llvmlite
+  `Function.append_basic_block(...)` directly, mapping this control-flow
+  construction seam to `llvm::BasicBlock::Create(context, name, function)`.
+- Builder-level pointer casts and GEPs are now routed through the provider
+  boundary.
+  `LLVMIRFactoryMixin` now exposes `_bitcast(...)` and `_gep(...)`, backed by
+  provider methods `builder_bitcast(...)` and `builder_gep(...)`; migrated
+  feature modules include `cyc.codegen.values`, `cyc.codegen.numeric`,
+  `cyc.codegen.objects`, `cyc.codegen.vref`, `cyc.codegen.memory`,
+  `cyc.codegen.container_dict`, `cyc.codegen.container_list`,
+  `cyc.codegen.container_set`, `cyc.codegen.eh`,
+  `cyc.codegen.vref_wrappers`, `cyc.codegen.container_slice_cleanup`, and
+  `cyc.codegen.container_cleanup`, `cyc.codegen.container_utils`,
+  `cyc.codegen.variant`, `cyc.codegen.vref_tables`, and `cyc.codegen.calls`.
+  This
+  moves pointer adjustment, trap pointer coercion, pointer comparison casts,
+  string copy/compare addressing, heap object/array pointer setup, array
+  element addressing, vref slot/function lookup casts, raw allocation/deallocation
+  pointer casts, dict/list/set runtime raw-pointer typed views, exception-state
+  object field addressing, vref wrapper self casts, and slice cleanup element
+  casts, container cleanup wrapper typed views, shared container hash/equality
+  byte-loop addressing, hash/equality/destructor callback typed views, variant
+  member-data storage projections, and type-object dispatch table pointer
+  projections, string/UTF-8 byte addressing, closure environment casts, and
+  callable thunk/union capture projections toward the same future C++
+  `llvm::IRBuilder<>` boundary. `rg
+  "self\._builder\.(bitcast|gep)\(" cyc/codegen` now has no production hits,
+  leaving builder pointer instruction creation fully behind `_bitcast()` /
+  `_gep()`.
+- Stack allocation instruction construction is also inside the provider
+  boundary. `LLVMIRFactoryMixin` now exposes `_alloca(...)`, backed by
+  `builder_alloca(...)`, mapping local slots, closure scratch storage,
+  type-object dispatch temporaries, and container cleanup indexes to
+  `llvm::IRBuilder<>::CreateAlloca(...)` for the future C++ producer.
+- Load/store instruction construction is also inside the provider boundary.
+  `LLVMIRFactoryMixin` now exposes `_load(...)` and `_store(...)`, backed by
+  `builder_load(...)` and `builder_store(...)`, mapping all remaining
+  production `self._builder.load(...)` / `self._builder.store(...)` call sites
+  in `cyc.codegen` to `llvm::IRBuilder<>::CreateLoad(...)` and
+  `llvm::IRBuilder<>::CreateStore(...)` for the future C++ producer. `rg
+  "self\._builder\.(load|store)\(" cyc/codegen` now has no production hits.
+- Builder insertion-point movement is also inside the provider boundary.
+  `LLVMIRFactoryMixin` now exposes `_position_at_end(...)`, backed by
+  `builder_position_at_end(...)`, mapping all production
+  `self._builder.position_at_end(...)` call sites in `cyc.codegen` to
+  `llvm::IRBuilder<>::SetInsertPoint(block)` for the future C++ producer. `rg
+  "self\._builder\.position_at_end\(" cyc/codegen` now has no production hits.
+- Aggregate value projection and update instruction construction is also inside
+  the provider boundary. `LLVMIRFactoryMixin` now exposes `_extract_value(...)`
+  and `_insert_value(...)`, backed by `builder_extract_value(...)` and
+  `builder_insert_value(...)`, mapping tuple/string/callable/vref/variant,
+  landingpad, and type-object aggregate field extraction/rebuilds to
+  `llvm::IRBuilder<>::CreateExtractValue(...)` and
+  `llvm::IRBuilder<>::CreateInsertValue(...)` for the future C++ producer. `rg
+  "self\._builder\.(extract_value|insert_value)\(" cyc/codegen` now has no
+  production hits.
+- SSA select and PHI construction is also inside the provider boundary.
+  `LLVMIRFactoryMixin` now exposes `_select(...)` and `_phi(...)`, backed by
+  `builder_select(...)` and `builder_phi(...)`, mapping branchless choice logic
+  and loop/join PHI node creation to `llvm::IRBuilder<>::CreateSelect(...)` and
+  `llvm::IRBuilder<>::CreatePHI(...)` for the future C++ producer. Existing PHI
+  incoming-edge mutation remains on the PHI value itself. `rg
+  "self\._builder\.(select|phi)\(" cyc/codegen` now has no production hits.
+- Direct call instruction construction is also inside the provider boundary.
+  `LLVMIRFactoryMixin` now exposes `_call(function, args, ...)`, backed by
+  `builder_call(...)`, mapping runtime helper calls, user function calls,
+  destructor/constructor calls, container helper calls, and indirect function
+  pointer calls to `llvm::IRBuilder<>::CreateCall(...)` for the future C++
+  producer. `rg "self\._builder\.call\(" cyc/codegen` now has no production
+  hits. A few local `builder.call(...)` uses remain where a temporary builder is
+  passed explicitly and should be migrated with the same factory helper in a
+  separate cleanup.
+- Scalar arithmetic, bitwise, and comparison instruction construction is also
+  inside the provider boundary. `LLVMIRFactoryMixin` now exposes integer and
+  floating arithmetic helpers (`_add`, `_sub`, `_mul`, `_sdiv`, `_udiv`,
+  `_srem`, `_urem`, `_fadd`, `_fsub`, `_fmul`, `_fdiv`), bitwise/shift helpers
+  (`_and_`, `_or_`, `_xor`, `_shl`, `_lshr`, `_ashr`, `_not_`), and comparison
+  helpers (`_icmp_signed`, `_icmp_unsigned`, `_fcmp_ordered`), backed by matching
+  provider methods. These map numeric/string length arithmetic, UTF-8 decoding,
+  hashing, slicing, vref/type-object scans, and inline primitive arithmetic to
+  the corresponding future C++ `llvm::IRBuilder<>` scalar instruction creation
+  calls. `rg
+  "self\._builder\.(add|sub|mul|sdiv|udiv|srem|urem|fadd|fsub|fmul|fdiv|and_|or_|xor|shl|lshr|ashr|not_|icmp_signed|icmp_unsigned|fcmp_ordered)\("
+  cyc/codegen` now has no production hits.
+- Integer/pointer/integer-width/float conversion instruction construction is
+  also inside the provider boundary. `LLVMIRFactoryMixin` now exposes
+  `_inttoptr`, `_ptrtoint`, `_zext`, `_sext`, `_trunc`, `_sitofp`, `_uitofp`,
+  `_fptrunc`, and `_fpext`, backed by matching provider methods. These map raw
+  pointer/integer coercions, boolean widening, integer promotion/truncation,
+  integer-to-float conversion, and float widening/narrowing to
+  `llvm::IRBuilder<>::CreateIntToPtr`, `CreatePtrToInt`, `CreateZExt`,
+  `CreateSExt`, `CreateTrunc`, `CreateSIToFP`, `CreateUIToFP`, `CreateFPTrunc`,
+  and `CreateFPExt` for the future C++ producer. `rg
+  "self\._builder\.(inttoptr|ptrtoint|zext|sext|trunc|sitofp|uitofp|fptrunc|fpext)\("
+  cyc/codegen` now has no production hits.
+- Constant GEP expressions for global/vtable/witness-table initializers are
+  routed through `_gep_value(value, indices)`, mapping the remaining direct
+  llvmlite `.gep(...)` value helper use to
+  `llvm::ConstantExpr::getGetElementPtr(...)`.
+- LLVM function parameter access is routed through `_function_args(function)`,
+  mapping llvmlite `Function.args` usage to future `llvm::Function::args()`
+  iteration at the provider boundary.
+- LLVM function parameter type access is routed through
+  `_function_arg_types(function)`, mapping llvmlite
+  `Function.function_type.args` usage to future
+  `llvm::Function::getFunctionType()->params()` iteration.
+- LLVM function return type access is routed through
+  `_function_return_type(function)`, mapping llvmlite
+  `Function.function_type.return_type` usage to future
+  `llvm::Function::getFunctionType()->getReturnType()` lookup.
+- Direct LLVM function-type shape reads are routed through
+  `_function_type_arg_types(function_type)` and
+  `_function_type_return_type(function_type)`, mapping llvmlite
+  `FunctionType.args` / `FunctionType.return_type` usage to future
+  `llvm::FunctionType::params()` and `llvm::FunctionType::getReturnType()`.
+- Builder/block state lookup is routed through `_current_block()`,
+  `_current_function()`, `_block_is_terminated()`, and `_block_name()`, mapping
+  llvmlite `builder.block`, `builder.function` / `builder.block.function`,
+  `block.is_terminated`, and `block.name` usage to future `llvm::IRBuilder<>`
+  and `llvm::BasicBlock` accessors.
+- Control-flow terminators are routed through `_branch()`, `_cbranch()`,
+  `_ret()`, `_ret_void()`, and `_unreachable()`, mapping llvmlite
+  `builder.branch/cbranch/ret/ret_void/unreachable` usage to future
+  `llvm::IRBuilder<>::CreateBr`, `CreateCondBr`, `CreateRet`,
+  `CreateRetVoid`, and `CreateUnreachable`.
+- Low-frequency raw constructor exports `ArrayType`, `DoubleType`, `FloatType`,
+  `IntType`, `LiteralStructType`, `Module`, `PointerType`, and `VoidType` have also been
+  removed from the public transitional shim surface. Codegen-related tests and
+  migration tooling now use dedicated test/tool helper modules backed by the
+  provider contract, so `cyc.codegen.ir` no longer has active symbol users.
 - `tools/audit_cy_lljit_backend.py` now also emits a producer IR surface
   inventory through `scan_producer_ir_surface()` and
   `--list-producer-ir-surface` / `--producer-ir-surface-json`, and
   `--enforce-producer-ir-surface` rejects star imports or non-allowlisted shim
-  symbols. The same gate now also parses `cyc.codegen.ir.__all__` and rejects
-  an expanded shim export surface even if the new export is not used yet. The
-  inventory covers both `from cyc.codegen import ir as ll` alias usage and
-  direct `from cyc.codegen.ir import Name` imports, so the eventual C++
+  symbols. The same gate now reads the source-only
+  `cyc.codegen.ir_migration_manifest.IR_BUILDER_LEGACY_EXPORTS` tuple and
+  rejects an expanded shim export surface even if the new export is not used
+  yet. The inventory covers both `from cyc.codegen import ir as ll` alias usage
+  and direct `from cyc.codegen.ir import Name` imports, so the eventual C++
   IRBuilder migration has an auditable symbol-by-symbol replacement map rather
   than an implicit dependency on the Python shim.
 - The same producer-surface gate now audits imports of the transitional
-  `cyc.codegen.ir` shim. Production codegen may import that shim only from
-  `cyc/codegen/llvmlite_ir_provider.py`, the concrete transitional provider
-  implementation; a stray import from another codegen module fails
-  `--enforce-producer-ir-surface` even if it does not use any shim symbol yet.
-  Tests and tooling may still import the shim so migration fixtures and audits
-  can inspect the transitional boundary.
-- `cyc.codegen.ir` now carries `IR_BUILDER_MIGRATION_TARGETS`, a read-only map
-  from each transitional shim export to the intended LLVM C++ API or
-  construction pattern. The producer IR audit includes this map in JSON output,
-  and `--enforce-producer-ir-surface` rejects missing or extra migration
-  targets. Phase 8 can now work from an explicit handoff map instead of
-  reverse-engineering each `llvmlite.ir` use later.
-- `cyc.codegen.ir` also carries `IR_BUILDER_MIGRATION_GROUPS`, a read-only map
-  from each shim export to a coarse C++ migration group such as `type`,
-  `constant`, `module_function`, `builder`, `instruction`, `eh`, or `value`.
-  The audit JSON now includes `shim_migration_groups` and
-  `by_migration_group`, and the producer-surface gate rejects missing or
-  unknown groups. This lets the future C++ compiler migration split the
-  producer-side replacement by coherent LLVM API area instead of by an
-  undifferentiated symbol list.
+  `cyc.codegen.ir` shim. Production codegen, tests, and tooling may not import
+  that shim anymore; a stray import from any `cyc/codegen`, `tests`, or `tools`
+  module fails `--enforce-producer-ir-surface` even if it does not use any shim
+  symbol yet. Migration fixtures inspect the transitional boundary by parsing
+  source metadata, not by importing the shim.
+- `cyc.codegen.ir_migration_manifest` now carries
+  `IR_BUILDER_MIGRATION_TARGETS`, a read-only map from each transitional shim
+  export to the intended LLVM C++ API or construction pattern. The producer IR
+  audit includes this map in JSON output, and `--enforce-producer-ir-surface`
+  rejects missing or extra migration targets. Phase 8 can now work from an
+  explicit handoff map instead of reverse-engineering each `llvmlite.ir` use
+  later.
+- `cyc.codegen.ir_migration_manifest` also carries
+  `IR_BUILDER_MIGRATION_GROUPS`, a read-only map from each shim export to a
+  coarse C++ migration group such as `type`, `constant`, `module_function`,
+  `builder`, `instruction`, `eh`, or `value`. The audit JSON now includes
+  `shim_migration_groups` and `by_migration_group`, and the producer-surface
+  gate rejects missing or unknown groups. This lets the future C++ compiler
+  migration split the producer-side replacement by coherent LLVM API area
+  instead of by an undifferentiated symbol list.
 - `tools/audit_cy_lljit_backend.py --producer-ir-migration-plan-json <path>`
-  now writes the grouped Phase 8 handoff plan. The current plan has 508
-  producer IR shim uses across 6 files, ordered as `type`, `constant`,
-  `module_function`, `builder`, and `eh`. The current
-  group totals are `type=211`, `constant=112`, `module_function=103`,
-  `builder=81`, and `eh=1`. Each group also
-  records symbol-level use counts, touched files, and the target LLVM C++ API.
-  The same report now separates production compiler code from follow-up test
-  and tooling work: the current scope totals are `producer_codegen=15` across
-  1 file, `tests=370` across 4 files, and `tooling=123` in 1 file. This keeps
-  the Phase 8 work estimate tied to the real compiler migration instead of
-  treating test fixtures as equal blocker weight. The production file batches
-  are also ordered by current use count; the remaining llvmlite-backed provider
-  implementation file is `llvmlite_ir_provider.py` (15 uses).
+  now writes the grouped Phase 8 handoff plan. The current plan has zero
+  `cyc.codegen.ir` symbol uses: production codegen, unit tests, and migration
+  tooling all route through provider/factory-facing helpers instead of the
+  public shim. The report still prints factory/provider handoff metadata so the
+  final provider replacement has an explicit C++ target map, but there is no
+  remaining shim symbol-use backlog to triage.
   For quick human triage,
   `--print-producer-ir-migration-plan --producer-ir-plan-top-files N`
   prints this same production-focused summary without requiring JSON parsing.
@@ -686,17 +845,25 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   remove the transitional `llvmlite.ir` shim, but it makes the remaining C++
   handoff match the migration groups reported by the audit and avoids a new
   single-purpose sink for unrelated IR construction responsibilities.
-  The raw backend class dispatch table is now centralized behind
-  `cyc.codegen.ir.backend_classes()`, reducing the production compiler surface
-  from 28 direct shim uses to 16 while keeping all type predicate checks behind
-  `_is_backend_instance()`.
+  The raw backend class dispatch table now lives in
+  `LLVMLiteIRBackendProvider`, not in the public shim. This keeps all type
+  predicate checks behind `_is_backend_instance()` without requiring the future
+  C++ producer to mimic a `cyc.codegen.ir.backend_classes()` export.
   `ir_factory.py` now depends only on the `IRBackendProvider` contract and
   grouped factory mixins; the concrete `LLVMLiteIRBackendProvider` lives in
   `llvmlite_ir_provider.py`. Factory mixins call provider methods rather than
-  calling `cyc.codegen.ir` wrapper functions directly. The default provider is
-  still backed by `llvmlite.ir`, so the audit continues to count its 15 shim
-  calls, but the future C++ producer can replace one provider object instead of
-  editing feature-family codegen mixins. `IRBackendProvider` is an explicit
+  calling `cyc.codegen.ir` wrapper functions directly. Default provider
+  selection is centralized in `cyc.codegen.ir_backend_registry`, so replacing
+  the llvmlite-backed provider with the future C++ producer is a registry
+  cutover instead of an edit to the feature-family codegen mixins. The default
+  provider policy is selected with `CY_LLJIT_PRODUCER_BACKEND`; `llvmlite` is
+  the only implemented provider, while `native` fails explicitly until the C++
+  producer exists. `compile_file()` now includes the registry-selected default
+  provider cache key in emitted-IR cache entries, so a future default-provider
+  switch cannot reuse llvmlite-generated IR by accident. The default provider is
+  still backed by `llvmlite.ir`; the audit now counts that direct provider
+  import as the only remaining production producer-codegen finding.
+  `IRBackendProvider` is an explicit
   runtime-checkable provider contract, and unit tests verify both the current
   llvmlite-backed provider and a recording provider implement that contract.
   This keeps the remaining producer migration boundary honest: the shim is
@@ -723,21 +890,59 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   that internal dispatch table, they have also been removed from the public
   transitional shim exports; the producer plan now has no unused shim exports.
   The remaining production factory calls now use Cy-owned wrapper names such as
-  `create_int_type()`, `create_function()`, `create_constant()`, and
-  `create_catch_clause()` instead of calling llvmlite-style class constructors
-  like `ll.IntType` or `ll.Function` directly. Test/tooling fixtures may still
-  use the legacy constructor exports while the Python compiler exists, but the
-  production boundary now describes construction intent in terms that map
-  directly to the future C++ `IRBuilder<>` handoff. The unused bare
-  `CatchClause` export was removed after EH construction moved behind
-  `create_catch_clause()`.
+  `create_int_type()`, `create_function()`, and `create_constant()` instead of
+  calling llvmlite-style class constructors
+  like `ll.IntType` or `ll.Function` directly. Test/tooling fixtures now use
+  dedicated helper modules backed by the provider contract instead of importing
+  the shim, and the production boundary describes construction intent in terms
+  that map directly to the future C++ `IRBuilder<>` handoff. The unused bare
+  `CatchClause` export was removed after EH construction moved behind the
+  provider `catch_clause()` boundary, and low-frequency raw type/module
+  constructors have since moved behind `create_*` wrappers. Raw `FunctionType` and
+  `Function`, `GlobalVariable`, and `Constant` construction have also moved
+  behind `create_function_type()`, `create_function()`,
+  `create_global_variable()`, and `create_constant()`.
+  Raw `IRBuilder` construction has also moved behind `create_ir_builder_at()`.
   The producer-surface audit now enforces this distinction: production files
-  under `cyc/codegen/` may use only `backend_classes()` and `create_*` wrapper
-  exports from the shim. Legacy constructor exports such as `IntType` remain
-  tolerated only in tests/tooling while the Python compiler is still present.
-- Codegen-related unit tests also use `cyc.codegen.ir` for IRBuilder access
-  instead of importing `llvmlite.ir` directly, so tests exercise the same
-  compatibility boundary as the compiler.
+  under `cyc/codegen/`, unit tests, and tooling no longer import the shim. The
+  transitional shim now
+  delegates to the provider instead of importing `llvmlite.ir` directly, and
+  its public surface is factory/provider shaped rather than raw
+  llvmlite-style constructor shaped. The status audit exposes this as
+  `producer_ir_factory_surface_only=true` so the remaining
+  `producer_codegen_llvmlite_ir_shim` blocker cannot be confused with an
+  unbounded public constructor surface.
+- The `IRBackendProvider` contract now includes `cache_key()`. `compile_file()`
+  uses the provider-declared key before falling back to object identity, so
+  future C++ producer providers can distinguish emitted-IR cache entries by
+  backend/configuration instead of by incidental Python object identity. The
+  provider migration plan reports this method in the `provider` group.
+- The provider contract also includes `module_ir()`, and
+  `EHCodegenMixin._llvm_ir_with_personalities()` now renders the module through
+  that provider method instead of directly calling `str(self._llvm_module)`.
+  This moves final module serialization into the same factory/provider boundary
+  that a future C++ `llvm::Module::print(raw_string_ostream)` producer must
+  implement.
+- Module target/global access has also moved into the same provider boundary.
+  `LLVMCodeGen.__init__()` now sets the target triple through
+  `_set_module_triple()`, and feature-specific codegen mixins use `_get_global()`
+  / `_find_global()` instead of directly calling `self._llvm_module.get_global`
+  or `self._llvm_module.globals.get`. The default llvmlite provider still owns
+  those object-specific calls, while a future C++ producer can implement them
+  with `llvm::Module::setTargetTriple()` and `llvm::Module::getNamedValue()`.
+  Constant/function/global bitcasts used by vref wrapper/table emission now go
+  through `_bitcast_value()` / `bitcast_value()`, while builder-level
+  instruction bitcasts/GEPs go through `_bitcast()` and `_gep()`. This maps both
+  non-instruction bitcast semantics and builder-level pointer instruction seams
+  to explicit future C++ producer APIs.
+  `./cy lljit-status --producer-plan` now reports 45 factory methods and 43
+  provider contract methods, including `_set_module_triple`, `_get_global`,
+  `_find_global`, `_bitcast_value`, `_alloca`, `_bitcast`, `_gep`, and their
+  provider counterparts.
+- Codegen-related unit tests use `tests.unit.codegen_ir_helpers` for IRBuilder
+  fixture access instead of importing `cyc.codegen.ir` or `llvmlite.ir`
+  directly, so tests exercise the provider contract without keeping the public
+  shim surface alive.
 - `cyc.support.execute_linked_ir()` routes to the LLJIT backend. Legacy MCJIT
   fallback after LLJIT failure has been removed.
 - `cyc.jit_backend.check_lljit_backend_capabilities()` returns a Cy-shaped
@@ -919,11 +1124,13 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   those probe results under `report.details`, so the Cy build layer can explain
   whether the missing in-process linker is blocked on LLD config, headers, or
   link libraries rather than only reporting a generic `in_process_lld` gap.
-  Developers can point the probe at a separate LLD build with
-  `-DLLJIT_LLD_ROOT=/path/to/lld/install` or by setting the individual
-  `LLJIT_LLD_INCLUDE_DIR`, `LLJIT_LLD_COMMON_LIBRARY`, and
-  `LLJIT_LLD_MACHO_LIBRARY` CMake cache entries. The selected root/path details
-  are included in the capability report.
+  Developers can point the probe at a separate LLD build with the
+  `LLJIT_LLD_ROOT`, `LLJIT_LLD_INCLUDE_DIR`, `LLJIT_LLD_COMMON_LIBRARY`, and
+  `LLJIT_LLD_MACHO_LIBRARY` environment variables or equivalent CMake cache
+  entries. `setup.py build_ext` now forwards those environment variables as
+  CMake `-D` definitions, and `lljit/CMakeLists.txt` also uses them as default
+  cache values. The selected root/path details are included in the capability
+  report.
 - The native layer now contains a conditional Mach-O LLD implementation path.
   When built on macOS with LLD headers plus `lldCommon` and `lldMachO`, CMake
   defines `LLJIT_NATIVE_HAS_MACHO_LLD_LINKER=1`, links those libraries, records
@@ -1123,9 +1330,12 @@ Current result:
 
 ```text
 56 focused root backend unittest tests passed.
-11 codegen-value tests passed through the `cyc.codegen.ir` compatibility shim.
-222 codegen ABI/value tests passed through the same shim after removing direct
-unit-test `llvmlite.ir` imports.
+222 codegen ABI/value tests passed through the same test/tooling helper boundary
+after removing direct unit-test `llvmlite.ir` imports.
+854 EH/codegen tests passed after fixing caller-owned container argument cleanup
+for call sites and allowing read-only user-exception payload ref helpers to
+return borrowed refs or ref containers inside the active handler while preserving
+the existing handler-escape rejection tests.
 `tests.unit.test_codegen_values` and targeted optimization CLI verifier tests
 now use `lljit.verify_ir()` instead of `llvmlite.binding.parse_assembly()`.
 `tests.unit.test_codegen_eh` no longer imports `llvmlite.binding`; its IR
@@ -1148,8 +1358,9 @@ The primitive support release-gate summary also no longer calls
 inline primitive symbol is exported by the native runtime symbol table.
 The runtime optimization gate and Fibonacci benchmark tooling no longer import
 `llvmlite.ir` directly or build the C++ baseline with an embedded `clang++`
-command; tooling now uses the `cyc.codegen.ir` shim and requires a prebuilt C++
-baseline executable through `--cpp-exe` or `CY_FIBONACCI_CPP_EXE`.
+command; tooling now uses `tools.codegen_ir_helpers` for IR fixture construction
+and requires a prebuilt C++ baseline executable through `--cpp-exe` or
+`CY_FIBONACCI_CPP_EXE`.
 13 LLJIT backend integration test methods passed, including the native runtime
 symbol-table policy check, eight no-`support.ll` runtime-symbol subcases, a real
 `run_file()` path that verifies `ensure_support_ir()` is not exposed, a link path
@@ -1200,17 +1411,18 @@ removed native executable cache path.
 The local smokes returned 42 through the default `jit_execute()`
 compatibility entrypoint.
 Current migration audit total is 1 finding: the producer-codegen
-`llvmlite.ir` import inside the single `cyc.codegen.ir` compatibility shim. The
-audit also detects `llvmlite.ir.*` submodule imports, and the shim no longer
-needs a separate `llvmlite.ir.instructions.CatchClause` import because
-`CatchClause` is re-exported by `llvmlite.ir`. There are no remaining
+`llvmlite.ir` import inside `cyc.codegen.llvmlite_ir_provider`, the concrete
+transitional provider. `cyc.codegen.ir` no longer imports `llvmlite.ir` or the
+llvmlite-backed provider directly and is now only a source-audited lazy legacy
+facade. The
+audit also detects `llvmlite.ir.*` submodule imports. There are no remaining
 `runtime_backend`, `legacy_backend`, `tests`, or `tooling` findings in the
 audit; the active runtime orchestration, migrated tests, and migration-relevant
-tooling no longer directly import `llvmlite.binding`, create MCJIT compilers, or
-directly invoke compiler/linker/archive subprocesses.
+tooling no longer directly import `llvmlite.binding`, import `cyc.codegen.ir`,
+create MCJIT compilers, or directly invoke compiler/linker/archive subprocesses.
 The same audit tool can now emit the remaining producer IR surface as JSON or a
 line-oriented list for the future C++ compiler migration, and the JSON includes
-the current transitional shim export list. It can also emit
+the current manifest-backed transitional shim export list. It can also emit
 `--external-build-tools-json`, which is intentionally independent of the
 producer shim inventory so the no-external-toolchain gate can stay strict while
 the temporary `cyc.codegen.ir` shim remains.
@@ -1219,11 +1431,11 @@ through `--migration-status-json`. On the current development machine that repor
 shows `runtime_backend_ready=true`, `eh_available=true`,
 `external_build_tools_clean=true`, all support-IR gates clean, and
 `blocked_by_lld=true`; the remaining major gaps are the transitional
-producer-codegen `llvmlite.ir` shim plus the missing in-process executable and
-shared-library linkers. The status JSON also includes
+producer-codegen `llvmlite.ir` provider plus the missing in-process executable
+and shared-library linkers. The status JSON also includes
 `completion.blockers[]`: producer-codegen blockers carry the current
-`cyc.codegen.ir` shim exports, LLVM C++ migration targets, and migration groups,
-and linker
+manifest-backed shim exports, LLVM C++ migration targets, migration groups, and
+the producer backend capability report; linker
 blockers carry `artifact_kind`, missing capability names, LLD probe details,
 `diagnostic_hint`, and `strict_no_external_linker=true`. The same tool now
 accepts `--enforce-complete`, which fails unless `completion.complete=true`; on
