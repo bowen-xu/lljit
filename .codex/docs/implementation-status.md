@@ -8,7 +8,7 @@ should be treated as historical context only.
 
 ## Current Target
 
-The current development machine builds against LLVM 22.1.3. The current target is
+The current development machine builds against LLVM 22.1.8. The current target is
 Cy-specific native LLVM / ORC LLJIT backend integration, not public ORC / LLJIT
 API completeness. The backend target covers Cy's current `llvmlite.binding`
 usage for linking, optimization, JIT execution, and object emission; EH support
@@ -46,9 +46,10 @@ but that file belongs to the deprecated public-package completeness plan.
   cache API left in `cyc.support`.
 - `tests/unit/test_cy_lljit_backend_audit.py` records the current inventory shape
   without treating legacy paths as the final state. The current enforced
-  inventory is exactly one producer-side hit:
-  `cyc/codegen/llvmlite_ir_provider.py` importing `llvmlite.ir` as the
-  transitional Python producer backend provider.
+  inventory is exactly two non-production hits:
+  `tests/unit/codegen_ir_helpers.py` and `tools/codegen_ir_helpers.py` import
+  `llvmlite.ir` as test/tooling fixtures. Production source no longer contains
+  an active `llvmlite.ir` producer hit.
 - The status audit also runs an import-time isolation probe in fresh Python
   subprocesses. Importing `cyc.compiler`, `cyc.codegen.llvm_gen`,
   `cyc.codegen.ir_factory`, and `cyc.codegen.ir_backend_registry` must not load
@@ -59,11 +60,11 @@ but that file belongs to the deprecated public-package completeness plan.
 - The migration status JSON now includes `capabilities.producer_backend`, a
   provider-selection report that records the selected
   `CY_LLJIT_PRODUCER_BACKEND` value, provider cache key, native-replacement
-  status, and the remaining producer gap. The llvmlite default still reports
-  `native_ir_provider` as missing. Selecting `native` now instantiates a
-  `NativeIRProviderSkeleton` and reports `native_ir_provider_methods` as the
-  remaining gap, so the cutover boundary exists without pretending the C++
-  producer is complete.
+  status, and the remaining producer gap. The native provider is now the default
+  production backend, implements the current 87-method Python provider contract,
+  and reports `native_replacement=true` with no missing provider methods. The
+  transitional production `llvmlite_ir_provider.py` file has been removed; only
+  test/tooling fixture imports remain in the source audit.
 - The `lljit` native layer now exposes `cy_ir_builder_probe()`, a narrow
   capability probe that constructs and verifies a minimal `i64 @main()`
   module through LLVM's C++ `LLVMContext` / `Module` / `IRBuilder<>` APIs. The
@@ -122,7 +123,14 @@ but that file belongs to the deprecated public-package completeness plan.
   `LandingPadInst::addClause`, covering the catch-all
   `landingpad ... catch ptr null` shape used by Cy EH. Typed catch clauses that
   require runtime typeinfo globals still depend on the existing global/typeinfo
-  lowering paths. Switch lowering now covers native `builder_switch` and
+  lowering paths. Constant producer coverage now includes bytes/bytearray,
+  array, and literal-struct constants via `ConstantDataArray`,
+  `ConstantArray`, and `ConstantStruct`, plus constant-expression
+  `bitcast_value` and `gep_value` backed by LLVM
+  `ConstantExpr::getBitCast` and `ConstantExpr::getGetElementPtr`; string
+  storage globals, vref table aggregates, global/function pointer
+  initializers, and vref-table style constant GEPs no longer need the
+  llvmlite-backed provider. Switch lowering now covers native `builder_switch` and
   `SwitchInst::addCase`, matching the existing `.add_case(constant, block)`
   shape used by Cy catch dispatch. Remaining methods still raise a
   method-specific
@@ -411,17 +419,12 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   `lljit.default_triple()` facade. Producer-codegen audit findings now represent
   the remaining `llvmlite.ir` builder dependency rather than scattered
   `llvmlite.binding` use.
-- `cyc.codegen.llvmlite_ir_provider` is now the single production
-  `llvmlite.ir` adapter. Production codegen no longer imports the transitional
-  `cyc.codegen.ir` shim. That shim remains only as an auditable legacy facade
-  while the Python compiler exists; direct shim import now loads only the
-  source-only migration manifest and creates the default provider lazily through
-  `cyc.codegen.ir_backend_registry` when a legacy factory is called. Current
-  production code, unit tests, and migration tooling no longer import it at
-  runtime. This does not remove the Python IR builder dependency yet, but it
-  keeps the remaining producer-side replacement at one provider boundary rather
-  than scattered
-  feature mixins.
+- The transitional production `cyc.codegen.llvmlite_ir_provider` adapter has
+  been removed. Production codegen now defaults to the native provider through
+  `cyc.codegen.ir_backend_registry`. The remaining direct `llvmlite.ir` imports
+  are limited to test/tooling fixture helpers that build expected IR objects for
+  compatibility assertions; they are tracked separately from production source
+  inventory and do not keep the producer replacement gate open.
 - The compatibility boundary now exposes an explicit allowlist of the IR builder
   names currently used by Python codegen and tests instead of forwarding
   arbitrary `llvmlite.ir` attributes through `__getattr__`. New producer-side IR
@@ -431,7 +434,7 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   protocols: `IRBackendTypeProvider`, `IRBackendModuleProvider`,
   `IRBackendBuilderProvider`, `IRBackendConstantProvider`, and
   `IRBackendEHProvider`. The status audit follows inherited protocol methods, so
-  the total provider contract is 85 methods while future native producer
+  the total provider contract is 87 methods while future native producer
   work can replace one coherent construction group at a time.
 - The transitional `LLVMLiteIRBackendProvider` implementation mirrors the same
   groups through `LLVMLiteIRTypeProviderMixin`,
@@ -1188,32 +1191,39 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   event now preserve Cy-runtime-specific EH evidence (`runtime_symbols` and
   `cy_runtime_eh`) from `lljit.probe_cy_eh_support()`, so capability checks do
   not collapse Cy's runtime EH probe into a generic C++ EH success flag.
-- The current development LLVM installation exposes LLVM 22.1.3 but does not
-  provide LLD headers, libraries, or an LLD CMake package under the Homebrew LLVM
-  prefix. Until an in-process linker is added, `cyc.support.link_exe()` always
-  refuses external `clang++` / `c++` linking and reports the missing
-  in-process LLD/Cy linker capability.
+- The current development LLVM/LLD installation exposes LLVM 22.1.8 and LLD
+  22.1.8. In-process Mach-O executable and shared-library linking is available
+  through the `lljit` native backend, and `cyc.support.link_exe()` /
+  `cyc.support.link_shared_library()` no longer rely on external `clang++` /
+  `c++` linker subprocesses.
 - `lljit` CMake now probes the build-time LLD package, headers, and Mach-O/common
   link libraries. The native executable/shared-library capability reports expose
   those probe results under `report.details`, so the Cy build layer can explain
-  whether the missing in-process linker is blocked on LLD config, headers, or
-  link libraries rather than only reporting a generic `in_process_lld` gap.
-  Developers can point the probe at a separate LLD build with the
-  `LLJIT_LLD_ROOT`, `LLJIT_LLD_INCLUDE_DIR`, `LLJIT_LLD_COMMON_LIBRARY`, and
-  `LLJIT_LLD_MACHO_LIBRARY` environment variables or equivalent CMake cache
-  entries. `setup.py build_ext` now forwards those environment variables as
-  CMake `-D` definitions, and `lljit/CMakeLists.txt` also uses them as default
-  cache values. The selected root/path details are included in the capability
-  report.
+  whether the in-process linker is available or, on machines without LLD,
+  whether it is blocked on LLD config, headers, library directory, or link
+  libraries rather than only reporting a generic `in_process_lld` gap.
+  Developers can point the probe at a separate LLD build with CMake's standard
+  `lld_DIR` or `CMAKE_PREFIX_PATH` discovery variables, or with the
+  `LLJIT_LLD_ROOT`, `LLJIT_LLD_INCLUDE_DIR`, `LLJIT_LLD_LIBRARY_DIR`,
+  `LLJIT_LLD_COMMON_LIBRARY`, and `LLJIT_LLD_MACHO_LIBRARY` environment
+  variables or equivalent CMake cache entries. `setup.py build_ext` now
+  forwards those environment variables as CMake `-D` definitions, and
+  `lljit/CMakeLists.txt` also uses them as default
+  cache values. `lljit/CMakeLists.txt` also auto-probes standalone Homebrew LLD
+  installs at `/opt/homebrew/opt/lld` and `/usr/local/opt/lld`, setting the LLD
+  root hint when those prefixes contain `lld/Common/Driver.h`. This keeps the
+  current unavailable behavior unchanged on machines without LLD, but lets the
+  in-process Mach-O linker gate turn on after installing a separate LLD build
+  without manually spelling every library path. The selected root/path details
+  are included in the capability report.
 - The native layer now contains a conditional Mach-O LLD implementation path.
   When built on macOS with LLD headers plus `lldCommon` and `lldMachO`, CMake
   defines `LLJIT_NATIVE_HAS_MACHO_LLD_LINKER=1`, links those libraries, records
   the Darwin arch / macOS sysroot / deployment target, and
   `lljit_link_executable()` / `lljit_link_shared_library()` call
   `lld::macho::link(...)` in-process. In the current development environment
-  Homebrew LLVM still does not provide LLD headers or libraries, so the
-  capability reports correctly remain unavailable with
-  `macho_lld_linker_found=false`.
+  standalone Homebrew LLD is installed under `/opt/homebrew/opt/lld`, so the
+  capability reports are available with `macho_lld_linker_found=true`.
 - `lljit.executable_linker_capabilities()` / `lljit.link_executable()` and
   `lljit.shared_library_linker_capabilities()` /
   `lljit.link_shared_library()` are now stable Cy-shaped facade entrypoints for
@@ -1237,12 +1247,43 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   `liblljit_cy_support_runtime.a`. Missing archive reports use the
   `cy_support_runtime_archive` capability name and point developers to rebuild
   `lljit`; missing LLD reports include the exact rebuild knobs
-  (`LLJIT_LLD_ROOT`, `LLJIT_LLD_INCLUDE_DIR`/`LLJIT_LLD_COMMON_LIBRARY`/
-  `LLJIT_LLD_MACHO_LIBRARY`) needed to supply an in-process linker backend.
+  (`lld_DIR`, `CMAKE_PREFIX_PATH`, `LLJIT_LLD_ROOT`, or
+  `LLJIT_LLD_INCLUDE_DIR` plus `LLJIT_LLD_LIBRARY_DIR`, or explicit
+  `LLJIT_LLD_COMMON_LIBRARY`/`LLJIT_LLD_MACHO_LIBRARY`) needed to supply an
+  in-process linker backend.
 - `link_executable_in_process()` and `link_shared_library_in_process()` append
   `lljit.cy_support_runtime_link_artifacts()` to the final link inputs
   automatically after capability validation. Callers pass Cy/dependency objects;
   the backend owns adding the package-built support runtime archive.
+- Final executable/shared-library/archive wrappers reject source-like inputs
+  (`.cy`, C/C++/Objective-C source, textual LLVM IR, and LLVM bitcode) even if
+  they are passed through an object-list parameter. This keeps the in-process
+  build layer honest: it links or archives prebuilt artifacts only and never
+  hides an implicit compile step behind the final artifact API.
+- The Mach-O LLD argument builder now includes `-lc++` and, when discoverable
+  from the active compiler's resource directory, the `libclang_rt.osx.a`
+  compiler runtime archive. The capability details expose
+  `cxx_standard_library` and `clang_rt_osx_library`, so a future LLD-enabled
+  build can be diagnosed against the C++ runtime inputs needed by Cy's support
+  archive and EH runtime.
+- `lljit.planned_executable_linker_args()` and
+  `planned_shared_library_linker_args()` expose the exact Mach-O LLD argv that
+  the native backend would use for final artifacts. These diagnostics are
+  available even on builds without LLD, so tests and status tooling can verify
+  planned inputs (`-arch`, `-platform_version`, `-syslibroot`, support objects,
+  `-lc++`, `-lSystem`, and the compiler runtime archive) without invoking
+  `clang++` or attempting a final link.
+- `cyc.build_backend.planned_executable_linker_args_in_process()` and
+  `planned_shared_library_linker_args_in_process()` lift those diagnostics to
+  the Cy build layer. They use the same final-artifact input rules as the real
+  link wrappers: source/IR/bitcode inputs are rejected, the package-built Cy
+  support runtime archive is required, and the archive is appended to the
+  planned final-link argv before returning it to tests or future status tooling.
+- `cy lljit-status --linker-details` now includes those Cy-layer planned argv
+  lines alongside the LLD probe details. On the current development machine the
+  status command reports `10/10` completion; on machines without LLD it still
+  shows the final `ld64.lld` command shape that will be used once the
+  in-process linker gate is satisfied.
 - `require_in_process_linker()` and
   `require_in_process_shared_library_linker()` include those LLD probe details
   in their user-visible failure messages, so `cy build --emit executable` and
@@ -1462,11 +1503,9 @@ cases that no longer build temporary executables.
 CLI contract: `--emit object` writes a native relocatable object through the
 LLJIT object-emission backend, `--emit static-archive` writes a native archive
 through the in-process archive writer, and `--emit executable` /
-`--emit shared-library` are gated by the real in-process linker capability. On
-this development machine they fail clearly at the missing in-process linker
-capability without falling back to `clang++` or the platform linker; on a machine
-with the linker capability, the same tests expect final artifacts to be written.
-The full build CLI integration file currently passes.
+`--emit shared-library` write final artifacts through the in-process Mach-O LLD
+linker without falling back to `clang++` or the platform linker. The focused
+build CLI artifact tests currently pass on this development machine.
 Legacy optimization CLI cases that require a default executable output are gated
 on the in-process executable-linker capability. They continue to test executable
 semantics when such a linker exists, but no longer treat the current strict
@@ -1484,77 +1523,48 @@ removed native executable cache path.
 70 focused lljit backend/facade/smoke/diagnostics tests passed.
 The local smokes returned 42 through the default `jit_execute()`
 compatibility entrypoint.
-Current migration audit total is 1 finding: the producer-codegen
-`llvmlite.ir` import inside `cyc.codegen.llvmlite_ir_provider`, the concrete
-transitional provider. `cyc.codegen.ir` no longer imports `llvmlite.ir` or the
-llvmlite-backed provider directly and is now only a source-audited lazy legacy
-facade. The
-audit also detects `llvmlite.ir.*` submodule imports. There are no remaining
-`runtime_backend`, `legacy_backend`, `tests`, or `tooling` findings in the
-audit; the active runtime orchestration, migrated tests, and migration-relevant
-tooling no longer directly import `llvmlite.binding`, import `cyc.codegen.ir`,
-create MCJIT compilers, or directly invoke compiler/linker/archive subprocesses.
-The same audit tool can now emit the remaining producer IR surface as JSON or a
-line-oriented list for the future C++ compiler migration, and the JSON includes
-the current manifest-backed transitional shim export list. It can also emit
-`--external-build-tools-json`, which is intentionally independent of the
-producer shim inventory so the no-external-toolchain gate can stay strict while
-the temporary `cyc.codegen.ir` shim remains.
+Current migration audit total is 2 findings, both outside production source:
+`tests/unit/codegen_ir_helpers.py` and `tools/codegen_ir_helpers.py` import
+`llvmlite.ir` as compatibility fixtures. There are no remaining
+`runtime_backend`, `legacy_backend`, or production `producer_codegen` findings:
+the active runtime orchestration and production codegen no longer directly
+import `llvmlite.binding`, import `llvmlite.ir`, create MCJIT compilers, read
+`support/support.ll`, or directly invoke compiler/linker/archive subprocesses.
+The audit still detects `llvmlite.ir.*` submodule imports so any reintroduction
+outside the approved test/tooling fixtures fails the inventory gate.
 The same command can now also write `/private/tmp/cy-lljit-migration-status.json`
 through `--migration-status-json`. On the current development machine that report
 shows `runtime_backend_ready=true`, `eh_available=true`,
-`external_build_tools_clean=true`, all support-IR gates clean, and
-`blocked_by_lld=true`; the remaining major gaps are the transitional
-producer-codegen `llvmlite.ir` provider plus the missing in-process executable
-and shared-library linkers. The status JSON also includes
-`completion.blockers[]`: producer-codegen blockers carry the current
-manifest-backed shim exports, LLVM C++ migration targets, migration groups, and
-the producer backend capability report; linker
+`external_build_tools_clean=true`, all support-IR gates clean,
+`producer_codegen_replaced=true`, `blocked_by_lld=false`, and no remaining
+major gaps. The status JSON also includes `completion.blockers[]`; linker
 blockers carry `artifact_kind`, missing capability names, LLD probe details,
-`diagnostic_hint`, and `strict_no_external_linker=true`. The same tool now
-accepts `--enforce-complete`, which fails unless `completion.complete=true`; on
-the current machine it intentionally fails and prints the blocker list, making
-the full migration completion gate explicit for future CI. `cy lljit-status`
+`diagnostic_hint`, and `strict_no_external_linker=true` when a future machine is
+missing LLD. The same tool now accepts `--enforce-complete`, which fails unless
+`completion.complete=true`; on the current machine it succeeds. `cy lljit-status`
 wraps the same data for normal users through the real `./cy` entrypoint, with
 human summary output by default, `--json` for the full machine-readable status,
 `--linker-details` for the actionable in-process linker probe fields, and
 `--enforce-complete` for the same non-zero completion gate. The CLI integration
 suite exercises all of these modes.
 The completion object now also includes a `progress` breakdown. This is a
-verified gate count, not a subjective estimate: it currently reports `7/10`
-gates complete on this machine. The new passing gate is import-time isolation
-for the producer shim; the remaining unmet gates are still the producer-codegen
-replacement and the two in-process final-artifact linkers. The human
-`cy lljit-status` output prints the same `verified progress` line so the
-user-facing percentage stays tied to the status audit.
+verified gate count, not a subjective estimate: it currently reports `10/10`
+gates complete on this machine. The human `cy lljit-status` output prints the
+same `verified progress` line so the user-facing percentage stays tied to the
+status audit.
 ```
 
 ## Next Implementation Priorities
 
-1. Continue replacing `NativeIRProviderSkeleton`'s method-specific failures with
-   real C++ producer implementations through the planned compiler/provider path
-   using LLVM's official `IRBuilder<>` APIs. The first type/module/function/
-   return slice, pointer/aggregate/global variable slice, function metadata and
-   lookup slice, and basic integer arithmetic/branch control-flow slice are
-   implemented, and the first memory slice now covers alloca/store/load for
-   typed local/global pointers; builder-level bitcast/GEP is also implemented.
-   Integer comparisons, integer/pointer casts, integer div/rem/shift/not,
-   select/PHI, call, aggregate extract/insert, conditional branch, block
-   introspection/positioning, cleanup-only EH control flow, null pointer
-   constants, landingpad catch-all clauses, switch lowering, and floating-point
-   numeric lowering are implemented. The next coherent batches are typed EH
-   catch/typeinfo validation and constant expressions.
-   This must not grow into a
-   large generic Python `lljit.ir` clone.
-2. Implement the missing in-process executable/shared linker API so
-   `cy build --emit executable` can produce final runnable artifacts instead of
-   failing at the current in-process LLD/Cy linker capability gap. Native object
-   and static archive outputs are already wired through the CLI.
-3. Keep support runtime tiering strict: inline primitives remain codegen-emitted
+1. Broaden integration coverage beyond the focused artifact tests: run and
+   stabilize representative `cy run`, `cy build --emit executable`, and
+   `cy build --emit shared-library` programs that exercise runtime symbols,
+   inline primitives, imports, and EH.
+2. Keep support runtime tiering strict: inline primitives remain codegen-emitted
    `alwaysinline` IR, ordinary runtime support remains native symbols, and any
    future IR-level helper fragments must be cached/package-built rather than
    linked from `support.ll` on the hot path.
-4. Add broader Cy-shaped EH validation fixtures only where they exercise real
+3. Add broader Cy-shaped EH validation fixtures only where they exercise real
    LLJIT semantics, especially remaining edge cases around
    error reporting and complex cleanup graphs before declaring the LLJIT backend
    complete. The current integration suite already covers personality,

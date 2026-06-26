@@ -473,8 +473,40 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_cy_ir_context_destroy.restype = None
     lib.lljit_cy_ir_type_destroy.argtypes = [ctypes.c_void_p]
     lib.lljit_cy_ir_type_destroy.restype = None
+    lib.lljit_cy_ir_type_is_int.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_int.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_float.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_float.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_double.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_double.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_pointer.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_pointer.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_array.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_array.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_literal_struct.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_literal_struct.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_void.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_void.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_is_function.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_is_function.restype = ctypes.c_int
+    lib.lljit_cy_ir_type_int_width.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_int_width.restype = U64Result
+    lib.lljit_cy_ir_type_pointee_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_type_pointee_type.restype = ctypes.c_void_p
     lib.lljit_cy_ir_value_destroy.argtypes = [ctypes.c_void_p]
     lib.lljit_cy_ir_value_destroy.restype = None
+    lib.lljit_cy_ir_value_is_function.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_value_is_function.restype = ctypes.c_int
+    lib.lljit_cy_ir_value_is_global_variable.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_value_is_global_variable.restype = ctypes.c_int
+    lib.lljit_cy_ir_value_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_value_type.restype = ctypes.c_void_p
     lib.lljit_cy_ir_module_destroy.argtypes = [ctypes.c_void_p]
     lib.lljit_cy_ir_module_destroy.restype = None
     lib.lljit_cy_ir_block_destroy.argtypes = [ctypes.c_void_p]
@@ -589,6 +621,35 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_cy_ir_const_float.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_bytes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_bytes.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_aggregate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_aggregate.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_bitcast.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_bitcast.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_const_gep.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_const_gep.restype = ctypes.c_void_p
     lib.lljit_cy_ir_function_create.argtypes = [
         ctypes.c_void_p,
         ctypes.c_void_p,
@@ -656,6 +717,8 @@ def _load_native() -> ctypes.CDLL:
     lib.lljit_cy_ir_block_name.restype = StringResult
     lib.lljit_cy_ir_block_is_terminated.argtypes = [ctypes.c_void_p]
     lib.lljit_cy_ir_block_is_terminated.restype = U64Result
+    lib.lljit_cy_ir_block_is_empty.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_block_is_empty.restype = U64Result
     lib.lljit_cy_ir_builder_at.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),
@@ -916,6 +979,13 @@ def _load_native() -> ctypes.CDLL:
     ]
     lib.lljit_create_static_archive.restype = U64Result
     lib.lljit_executable_linker_capabilities.restype = StringResult
+    lib.lljit_executable_linker_arguments.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+    ]
+    lib.lljit_executable_linker_arguments.restype = StringResult
     lib.lljit_link_executable.argtypes = [
         ctypes.c_char_p,
         ctypes.c_char_p,
@@ -924,6 +994,13 @@ def _load_native() -> ctypes.CDLL:
     ]
     lib.lljit_link_executable.restype = U64Result
     lib.lljit_shared_library_linker_capabilities.restype = StringResult
+    lib.lljit_shared_library_linker_arguments.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint64,
+    ]
+    lib.lljit_shared_library_linker_arguments.restype = StringResult
     lib.lljit_link_shared_library.argtypes = [
         ctypes.c_char_p,
         ctypes.c_char_p,

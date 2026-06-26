@@ -165,63 +165,112 @@ class BackendTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "at least one object"):
                 lljit.create_static_archive(Path(tmp) / "empty.a", [])
 
-    def test_executable_linker_capabilities_report_missing_in_process_linker(self) -> None:
+    def test_executable_linker_capabilities_report_in_process_linker_state(self) -> None:
         report = lljit.executable_linker_capabilities()
 
         self.assertIsInstance(report, backend.CyExecutableLinkerReport)
-        self.assertFalse(report.available)
         self.assertEqual(report.backend, "lljit")
-        self.assertIn("link_executable", report.missing)
-        self.assertIn("in_process_lld", report.missing)
         self.assertTrue(report.strict_no_external_linker)
-        self.assertIn("external clang++/c++ linking is disabled", report.message)
         self.assertIn("lld_config_found", report.details)
         self.assertIn("lld_headers_found", report.details)
         self.assertIn("lld_link_libraries_found", report.details)
         self.assertIn("lld_root", report.details)
+        self.assertIn("lld_library_dir", report.details)
         self.assertIn("macho_lld_linker_found", report.details)
         self.assertIn("darwin_arch", report.details)
         self.assertIn("macos_sysroot", report.details)
         self.assertIn("macos_min_version", report.details)
+        self.assertEqual(report.details["cxx_standard_library"], "c++")
+        self.assertIn("clang_rt_osx_library", report.details)
         self.assertIsInstance(report.details["lld_headers_found"], bool)
         self.assertIsInstance(report.details["macho_lld_linker_found"], bool)
+        if report.available:
+            self.assertEqual(report.missing, ())
+            self.assertIn("in-process Mach-O executable linking is available", report.message)
+        else:
+            self.assertIn("link_executable", report.missing)
+            self.assertIn("in_process_lld", report.missing)
+            self.assertIn("external clang++/c++ linking is disabled", report.message)
 
-    def test_link_executable_refuses_external_linker_fallback(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "in-process Mach-O LLD linker is unavailable|not compiled"):
+    def test_link_executable_reports_native_failure_without_external_fallback(self) -> None:
+        expected = (
+            "cannot open main.o|undefined symbol"
+            if lljit.executable_linker_capabilities().available
+            else "in-process Mach-O LLD linker is unavailable|not compiled"
+        )
+        with self.assertRaisesRegex(RuntimeError, expected):
             lljit.link_executable("main.o", "program")
 
     def test_link_executable_uses_native_argument_validation(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "primary object path"):
             lljit.link_executable("", "program")
 
-    def test_shared_library_linker_capabilities_report_missing_in_process_linker(self) -> None:
+    def test_planned_executable_linker_args_are_available_without_lld(self) -> None:
+        args = lljit.planned_executable_linker_args("main.o", "program", extra_objects=["dep.o"])
+
+        self.assertEqual(args[0], "ld64.lld")
+        self.assertIn("-arch", args)
+        self.assertIn("-platform_version", args)
+        self.assertIn("-syslibroot", args)
+        self.assertIn("-o", args)
+        self.assertIn("program", args)
+        self.assertIn("main.o", args)
+        self.assertIn("dep.o", args)
+        self.assertIn("-lc++", args)
+        self.assertIn("-lSystem", args)
+        compiler_runtime = lljit.executable_linker_capabilities().details.get("clang_rt_osx_library")
+        if compiler_runtime:
+            self.assertIn(str(compiler_runtime), args)
+
+    def test_shared_library_linker_capabilities_report_in_process_linker_state(self) -> None:
         report = lljit.shared_library_linker_capabilities()
 
         self.assertIsInstance(report, backend.CyExecutableLinkerReport)
-        self.assertFalse(report.available)
         self.assertEqual(report.backend, "lljit")
-        self.assertIn("link_shared_library", report.missing)
-        self.assertIn("in_process_lld", report.missing)
         self.assertTrue(report.strict_no_external_linker)
-        self.assertIn("external clang++/c++ linking is disabled", report.message)
         self.assertIn("lld_config_found", report.details)
         self.assertIn("lld_headers_found", report.details)
         self.assertIn("lld_link_libraries_found", report.details)
         self.assertIn("lld_root", report.details)
+        self.assertIn("lld_library_dir", report.details)
         self.assertIn("macho_lld_linker_found", report.details)
         self.assertIn("darwin_arch", report.details)
         self.assertIn("macos_sysroot", report.details)
         self.assertIn("macos_min_version", report.details)
+        self.assertEqual(report.details["cxx_standard_library"], "c++")
+        self.assertIn("clang_rt_osx_library", report.details)
         self.assertIsInstance(report.details["lld_headers_found"], bool)
         self.assertIsInstance(report.details["macho_lld_linker_found"], bool)
+        if report.available:
+            self.assertEqual(report.missing, ())
+            self.assertIn("in-process Mach-O shared-library linking is available", report.message)
+        else:
+            self.assertIn("link_shared_library", report.missing)
+            self.assertIn("in_process_lld", report.missing)
+            self.assertIn("external clang++/c++ linking is disabled", report.message)
 
-    def test_link_shared_library_refuses_external_linker_fallback(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "in-process Mach-O LLD linker is unavailable|not compiled"):
+    def test_link_shared_library_reports_native_failure_without_external_fallback(self) -> None:
+        expected = (
+            "cannot open main.o"
+            if lljit.shared_library_linker_capabilities().available
+            else "in-process Mach-O LLD linker is unavailable|not compiled"
+        )
+        with self.assertRaisesRegex(RuntimeError, expected):
             lljit.link_shared_library("main.o", "libmain.dylib")
 
     def test_link_shared_library_uses_native_argument_validation(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "primary object path"):
             lljit.link_shared_library("", "libmain.dylib")
+
+    def test_planned_shared_library_linker_args_include_dylib_mode(self) -> None:
+        args = lljit.planned_shared_library_linker_args("main.o", "libmain.dylib")
+
+        self.assertIn("-dylib", args)
+        self.assertIn("-install_name", args)
+        install_name_index = args.index("-install_name")
+        self.assertEqual(args[install_name_index + 1], "libmain.dylib")
+        self.assertIn("-lc++", args)
+        self.assertIn("-lSystem", args)
 
     def test_run_ir_executes_i64_main_through_cy_backend(self) -> None:
         if not lljit.cy_support_runtime_symbols():

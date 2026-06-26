@@ -26,8 +26,11 @@ class SetupConfigTests(TestCase):
             os.environ,
             {
                 "LLVM_DIR": "/llvm/cmake",
+                "lld_DIR": "/lld/lib/cmake/lld",
+                "CMAKE_PREFIX_PATH": "/opt/lld;/opt/llvm",
                 "LLJIT_LLD_ROOT": "/lld",
                 "LLJIT_LLD_INCLUDE_DIR": "/lld/include",
+                "LLJIT_LLD_LIBRARY_DIR": "/lld/lib",
                 "LLJIT_LLD_COMMON_LIBRARY": "/lld/lib/liblldCommon.a",
                 "LLJIT_LLD_MACHO_LIBRARY": "/lld/lib/liblldMachO.a",
             },
@@ -39,8 +42,11 @@ class SetupConfigTests(TestCase):
             args,
             [
                 "-DLLVM_DIR=/llvm/cmake",
+                "-Dlld_DIR=/lld/lib/cmake/lld",
+                "-DCMAKE_PREFIX_PATH=/opt/lld;/opt/llvm",
                 "-DLLJIT_LLD_ROOT=/lld",
                 "-DLLJIT_LLD_INCLUDE_DIR=/lld/include",
+                "-DLLJIT_LLD_LIBRARY_DIR=/lld/lib",
                 "-DLLJIT_LLD_COMMON_LIBRARY=/lld/lib/liblldCommon.a",
                 "-DLLJIT_LLD_MACHO_LIBRARY=/lld/lib/liblldMachO.a",
             ],
@@ -53,6 +59,8 @@ class SetupConfigTests(TestCase):
             os.environ,
             {
                 "LLVM_DIR": "",
+                "lld_DIR": "",
+                "CMAKE_PREFIX_PATH": "",
                 "LLJIT_LLD_ROOT": "/lld",
                 "LLJIT_LLD_INCLUDE_DIR": "",
             },

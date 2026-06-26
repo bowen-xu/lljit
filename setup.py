@@ -24,8 +24,11 @@ def _cmake_define_args_from_env() -> list[str]:
     args: list[str] = []
     for name in (
         "LLVM_DIR",
+        "lld_DIR",
+        "CMAKE_PREFIX_PATH",
         "LLJIT_LLD_ROOT",
         "LLJIT_LLD_INCLUDE_DIR",
+        "LLJIT_LLD_LIBRARY_DIR",
         "LLJIT_LLD_COMMON_LIBRARY",
         "LLJIT_LLD_MACHO_LIBRARY",
     ):

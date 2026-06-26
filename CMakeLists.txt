@@ -15,13 +15,44 @@ if(NOT DEFINED LLVM_DIR AND EXISTS "/opt/homebrew/opt/llvm/lib/cmake/llvm/LLVMCo
   set(LLVM_DIR "/opt/homebrew/opt/llvm/lib/cmake/llvm" CACHE PATH "Path to LLVMConfig.cmake")
 endif()
 
+if(NOT DEFINED lld_DIR AND DEFINED ENV{lld_DIR})
+  set(lld_DIR "$ENV{lld_DIR}" CACHE PATH "Path to lldConfig.cmake")
+endif()
+
 set(_LLJIT_LLD_ROOT_DEFAULT "")
 if(DEFINED ENV{LLJIT_LLD_ROOT})
   set(_LLJIT_LLD_ROOT_DEFAULT "$ENV{LLJIT_LLD_ROOT}")
+else()
+  foreach(_LLJIT_LLD_CANDIDATE IN ITEMS
+      "/opt/homebrew/opt/lld"
+      "/usr/local/opt/lld"
+  )
+    if(NOT _LLJIT_LLD_ROOT_DEFAULT AND EXISTS "${_LLJIT_LLD_CANDIDATE}/include/lld/Common/Driver.h")
+      set(_LLJIT_LLD_ROOT_DEFAULT "${_LLJIT_LLD_CANDIDATE}")
+    endif()
+  endforeach()
 endif()
 set(LLJIT_LLD_ROOT "${_LLJIT_LLD_ROOT_DEFAULT}" CACHE PATH "Optional root directory for LLD headers, libraries, and CMake package")
-if(LLJIT_LLD_ROOT AND NOT DEFINED lld_DIR AND EXISTS "${LLJIT_LLD_ROOT}/lib/cmake/lld/lldConfig.cmake")
-  set(lld_DIR "${LLJIT_LLD_ROOT}/lib/cmake/lld" CACHE PATH "Path to lldConfig.cmake")
+set(_LLJIT_LLD_PREFIX_HINTS)
+if(LLJIT_LLD_ROOT)
+  list(APPEND _LLJIT_LLD_PREFIX_HINTS "${LLJIT_LLD_ROOT}")
+endif()
+foreach(_LLJIT_LLD_CANDIDATE IN ITEMS
+    "/opt/homebrew/opt/lld"
+    "/usr/local/opt/lld"
+)
+  if(EXISTS "${_LLJIT_LLD_CANDIDATE}")
+    list(APPEND _LLJIT_LLD_PREFIX_HINTS "${_LLJIT_LLD_CANDIDATE}")
+  endif()
+endforeach()
+list(REMOVE_DUPLICATES _LLJIT_LLD_PREFIX_HINTS)
+foreach(_LLJIT_LLD_PREFIX IN LISTS _LLJIT_LLD_PREFIX_HINTS)
+  if(NOT DEFINED lld_DIR AND EXISTS "${_LLJIT_LLD_PREFIX}/lib/cmake/lld")
+    set(lld_DIR "${_LLJIT_LLD_PREFIX}/lib/cmake/lld" CACHE PATH "Path to lldConfig.cmake")
+  endif()
+endforeach()
+if(LLJIT_LLD_ROOT)
+  message(STATUS "Using LLD root hint: ${LLJIT_LLD_ROOT}")
 endif()
 
 find_package(LLVM REQUIRED CONFIG)
@@ -62,13 +93,20 @@ endif()
 if(NOT DEFINED LLJIT_LLD_INCLUDE_DIR AND DEFINED ENV{LLJIT_LLD_INCLUDE_DIR})
   set(LLJIT_LLD_INCLUDE_DIR "$ENV{LLJIT_LLD_INCLUDE_DIR}" CACHE PATH "Path to LLD include directory")
 endif()
+if(NOT DEFINED LLJIT_LLD_LIBRARY_DIR AND DEFINED ENV{LLJIT_LLD_LIBRARY_DIR})
+  set(LLJIT_LLD_LIBRARY_DIR "$ENV{LLJIT_LLD_LIBRARY_DIR}" CACHE PATH "Path to directory containing LLD libraries")
+endif()
 find_path(LLJIT_LLD_INCLUDE_DIR
   NAMES lld/Common/Driver.h
   HINTS
+    ${_LLJIT_LLD_PREFIX_HINTS}
     "${LLJIT_LLD_ROOT}/include"
     ${LLVM_INCLUDE_DIRS}
     "${LLVM_TOOLS_BINARY_DIR}/../include"
+    "/opt/homebrew/opt/lld/include"
+    "/usr/local/opt/lld/include"
     "/opt/homebrew/opt/llvm/include"
+  PATH_SUFFIXES include
 )
 if(NOT LLJIT_LLD_INCLUDE_DIR)
   set(LLJIT_LLD_INCLUDE_DIR "")
@@ -83,16 +121,26 @@ endif()
 find_library(LLJIT_LLD_COMMON_LIBRARY
   NAMES lldCommon
   HINTS
+    "${LLJIT_LLD_LIBRARY_DIR}"
+    ${_LLJIT_LLD_PREFIX_HINTS}
     "${LLJIT_LLD_ROOT}/lib"
     "${LLVM_LIBRARY_DIR}"
+    "/opt/homebrew/opt/lld/lib"
+    "/usr/local/opt/lld/lib"
     "/opt/homebrew/opt/llvm/lib"
+  PATH_SUFFIXES lib
 )
 find_library(LLJIT_LLD_MACHO_LIBRARY
   NAMES lldMachO
   HINTS
+    "${LLJIT_LLD_LIBRARY_DIR}"
+    ${_LLJIT_LLD_PREFIX_HINTS}
     "${LLJIT_LLD_ROOT}/lib"
     "${LLVM_LIBRARY_DIR}"
+    "/opt/homebrew/opt/lld/lib"
+    "/usr/local/opt/lld/lib"
     "/opt/homebrew/opt/llvm/lib"
+  PATH_SUFFIXES lib
 )
 if(LLJIT_LLD_COMMON_LIBRARY AND LLJIT_LLD_MACHO_LIBRARY)
   set(LLJIT_HAS_LLD_LINK_LIBRARIES 1)
@@ -123,6 +171,18 @@ if(CMAKE_SYSTEM_PROCESSOR)
   set(LLJIT_DARWIN_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 else()
   set(LLJIT_DARWIN_ARCH "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+endif()
+set(LLJIT_CLANG_RT_OSX_LIBRARY "" CACHE FILEPATH "Optional compiler runtime archive passed to the in-process Mach-O linker")
+if(APPLE AND NOT LLJIT_CLANG_RT_OSX_LIBRARY)
+  execute_process(
+    COMMAND "${CMAKE_CXX_COMPILER}" --print-resource-dir
+    OUTPUT_VARIABLE _LLJIT_CLANG_RESOURCE_DIR
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  if(_LLJIT_CLANG_RESOURCE_DIR AND EXISTS "${_LLJIT_CLANG_RESOURCE_DIR}/lib/darwin/libclang_rt.osx.a")
+    set(LLJIT_CLANG_RT_OSX_LIBRARY "${_LLJIT_CLANG_RESOURCE_DIR}/lib/darwin/libclang_rt.osx.a" CACHE FILEPATH "Optional compiler runtime archive passed to the in-process Mach-O linker" FORCE)
+  endif()
 endif()
 
 add_library(lljit_native SHARED
@@ -195,6 +255,7 @@ target_compile_definitions(lljit_native
     LLJIT_NATIVE_LLD_ROOT="${LLJIT_LLD_ROOT}"
     LLJIT_NATIVE_LLD_CONFIG_FOUND=${LLJIT_HAS_LLD_CONFIG}
     LLJIT_NATIVE_LLD_INCLUDE_DIR="${LLJIT_LLD_INCLUDE_DIR}"
+    LLJIT_NATIVE_LLD_LIBRARY_DIR="${LLJIT_LLD_LIBRARY_DIR}"
     LLJIT_NATIVE_LLD_COMMON_LIBRARY="${LLJIT_LLD_COMMON_LIBRARY}"
     LLJIT_NATIVE_LLD_MACHO_LIBRARY="${LLJIT_LLD_MACHO_LIBRARY}"
     LLJIT_NATIVE_LLD_LINK_LIBRARIES_FOUND=${LLJIT_HAS_LLD_LINK_LIBRARIES}
@@ -202,6 +263,7 @@ target_compile_definitions(lljit_native
     LLJIT_NATIVE_DARWIN_ARCH="${LLJIT_DARWIN_ARCH}"
     LLJIT_NATIVE_MACOS_SYSROOT="${LLJIT_MACOS_SYSROOT}"
     LLJIT_NATIVE_MACOS_MIN_VERSION="${LLJIT_MACOS_MIN_VERSION}"
+    LLJIT_NATIVE_CLANG_RT_OSX_LIBRARY="${LLJIT_CLANG_RT_OSX_LIBRARY}"
     LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCES="${LLJIT_CY_SUPPORT_RUNTIME_SOURCES_CSV}"
     LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCE_HASH="${LLJIT_CY_SUPPORT_RUNTIME_SOURCE_HASH}"
 )

@@ -378,7 +378,24 @@ LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_cy_ir_builder_probe(void);
 LLJIT_NATIVE_EXPORT lljit_cy_ir_context_t *lljit_cy_ir_context_create(void);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_context_destroy(lljit_cy_ir_context_t *context);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_type_destroy(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_int(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_float(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_double(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_pointer(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_array(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_literal_struct(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_void(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_type_is_function(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_cy_ir_type_int_width(lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_type_t *lljit_cy_ir_type_pointee_type(
+    lljit_cy_ir_type_t *type,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_value_destroy(lljit_cy_ir_value_t *value);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_value_is_function(lljit_cy_ir_value_t *value);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_value_is_global_variable(lljit_cy_ir_value_t *value);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_type_t *lljit_cy_ir_value_type(
+    lljit_cy_ir_value_t *value,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_module_destroy(lljit_cy_ir_module_t *module);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_block_destroy(lljit_cy_ir_block_t *block);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_builder_destroy(lljit_cy_ir_builder_t *builder);
@@ -455,6 +472,27 @@ LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_const_float(
     lljit_cy_ir_type_t *type,
     double value,
     lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_const_bytes(
+    lljit_cy_ir_context_t *context,
+    lljit_cy_ir_type_t *type,
+    const char *data,
+    uint64_t size,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_const_aggregate(
+    lljit_cy_ir_context_t *context,
+    lljit_cy_ir_type_t *type,
+    lljit_cy_ir_value_t **values,
+    uint64_t value_count,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_const_bitcast(
+    lljit_cy_ir_value_t *value,
+    lljit_cy_ir_type_t *target_type,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_const_gep(
+    lljit_cy_ir_value_t *value,
+    lljit_cy_ir_value_t **indices,
+    uint64_t index_count,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_function_create(
     lljit_cy_ir_module_t *module,
     lljit_cy_ir_type_t *function_type,
@@ -501,6 +539,8 @@ LLJIT_NATIVE_EXPORT lljit_cy_ir_block_t *lljit_cy_ir_append_basic_block(
 LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_cy_ir_block_name(
     lljit_cy_ir_block_t *block);
 LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_cy_ir_block_is_terminated(
+    lljit_cy_ir_block_t *block);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_cy_ir_block_is_empty(
     lljit_cy_ir_block_t *block);
 LLJIT_NATIVE_EXPORT lljit_cy_ir_builder_t *lljit_cy_ir_builder_at(
     lljit_cy_ir_block_t *block,
@@ -820,12 +860,22 @@ LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_create_static_archive(
     const char **object_paths,
     uint64_t object_count);
 LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_executable_linker_capabilities(void);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_executable_linker_arguments(
+    const char *object_path,
+    const char *executable_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count);
 LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_link_executable(
     const char *object_path,
     const char *executable_path,
     const char **extra_object_paths,
     uint64_t extra_object_count);
 LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_shared_library_linker_capabilities(void);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_shared_library_linker_arguments(
+    const char *object_path,
+    const char *shared_library_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count);
 LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_link_shared_library(
     const char *object_path,
     const char *shared_library_path,

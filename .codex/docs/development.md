@@ -49,7 +49,7 @@ This workspace has been verified with:
 Python: 3.12.7
 CMake: 3.29.2
 C++ compiler: Apple clang 17.0.0
-LLVM: 22.1.3 at /opt/homebrew/opt/llvm
+LLVM: 22.1.8 at /opt/homebrew/opt/llvm
 scikit-build-core: 0.12.1
 ```
 
@@ -129,10 +129,23 @@ LLVM_DIR=/path/to/llvm/lib/cmake/llvm python setup.py install
 
 If using an LLVM build that ships LLD headers and libraries, provide them with
 environment variables before rebuilding. `setup.py` forwards these values to
-CMake:
+CMake. CMake also auto-probes the common standalone Homebrew prefixes
+`/opt/homebrew/opt/lld` and `/usr/local/opt/lld`, so installing a separate LLD
+package there should make the in-process Mach-O linker available without
+manually spelling out each library path.
 
 ```bash
+lld_DIR=/path/to/lld/lib/cmake/lld \
+  python setup.py build_ext --inplace
+
+CMAKE_PREFIX_PATH=/path/to/lld/install \
+  python setup.py build_ext --inplace
+
 LLJIT_LLD_ROOT=/path/to/lld/install \
+  python setup.py build_ext --inplace
+
+LLJIT_LLD_INCLUDE_DIR=/path/to/lld/include \
+LLJIT_LLD_LIBRARY_DIR=/path/to/lld/lib \
   python setup.py build_ext --inplace
 
 LLJIT_LLD_INCLUDE_DIR=/path/to/lld/include \
@@ -224,10 +237,10 @@ Expected current smoke output:
 ```text
 lljit smoke verification: ok
 native library: /Users/bowenxu/Codes/cy-lang/lljit/src/lljit/liblljit_native.dylib
-native ABI version: 32
+native ABI version: 40
 native package version: 0.0.0
-LLVM version: 22.1.3
-LLVM version tuple: (22, 1, 3)
+LLVM version: 22.1.8
+LLVM version tuple: (22, 1, 8)
 default triple: arm64-apple-darwin25.3.0
 ```
 
@@ -281,7 +294,7 @@ Run a direct smoke import:
 Expected current direct import output:
 
 ```text
-22.1.3
+22.1.8
 arm64-apple-darwin25.3.0
 ```
 

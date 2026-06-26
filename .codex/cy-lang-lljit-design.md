@@ -139,6 +139,18 @@ Final `cy build` policy:
   support-runtime addresses. They require a package-built Cy support runtime
   object/archive artifact, installed with the `lljit` package and appended to
   the final in-process link inputs.
+- final executable/shared-library/archive builders must only accept prebuilt
+  artifact inputs such as object files, archives, and dynamic libraries. Passing
+  Cy/C/C++/Objective-C source, textual LLVM IR, or LLVM bitcode to the final
+  link/archive layer is rejected instead of compiling it implicitly.
+- on Darwin, final artifact linking must model the relevant `clang++` runtime
+  libraries without invoking `clang++`: the in-process Mach-O LLD argument
+  builder includes the C++ standard library (`-lc++`) and, when discoverable
+  from the active compiler resource directory, `libclang_rt.osx.a`.
+- the native backend should expose planned final-link argv diagnostics even
+  before LLD is available. This lets Cy tests and `lljit-status` verify the
+  intended in-process linker inputs without spawning `clang++` or attempting a
+  final link on machines that still lack LLD headers/libraries.
 
 The staged build surface can expose native artifacts before executable linking
 is complete:
@@ -711,18 +723,17 @@ compiler backend.
 
 While the Python compiler still exists, the transitional `cyc.codegen.ir` shim
 must remain auditable, but production codegen, unit tests, and migration tooling
-must not depend on its symbols. The production `llvmlite.ir` dependency is
-isolated in `cyc.codegen.llvmlite_ir_provider`, which is the provider object to
-replace with the future C++ producer. Source-only handoff metadata lives in
-`cyc.codegen.ir_migration_manifest`, not in the runtime shim; importing the
-manifest must not import `cyc.codegen.ir`, `cyc.codegen.llvmlite_ir_provider`,
-or `llvmlite.ir`. Directly importing `cyc.codegen.ir` must also avoid loading
-the llvmlite-backed provider; the provider may only be created lazily if a
-legacy factory is actually called. `tools/audit_cy_lljit_backend.py` owns the
-producer IR surface inventory and can emit both a line-oriented list and JSON
-summary; the expected active symbol-use and shim-import inventories are now
-empty. Adding a new shim symbol use or runtime shim import without updating that
-inventory is a design regression. The shim's public surface must stay
+must not depend on its symbols. The production `llvmlite.ir` provider has been
+removed; the default production provider is now the native provider. Source-only
+handoff metadata lives in `cyc.codegen.ir_migration_manifest`, not in the
+runtime shim; importing the manifest must not import `cyc.codegen.ir`,
+`cyc.codegen.llvmlite_ir_provider`, or `llvmlite.ir`. Directly importing
+`cyc.codegen.ir` must also avoid loading any `llvmlite.ir` provider.
+`tools/audit_cy_lljit_backend.py` owns the producer IR surface inventory and can
+emit both a line-oriented list and JSON summary; the expected active symbol-use
+and shim-import inventories are now empty. Adding a new shim symbol use or
+runtime shim import without updating that inventory is a design regression. The
+shim's public surface must stay
 factory-only while it exists: exported symbols are Cy-owned `create_*`
 functions, not raw llvmlite
 constructor classes. The manifest handoff map must include the exported factory

@@ -241,6 +241,31 @@ def link_executable(
     return int(result.value)
 
 
+def planned_executable_linker_args(
+    obj_path: str | Path,
+    exe_path: str | Path,
+    *,
+    extra_objects: Sequence[str | Path] = (),
+) -> tuple[str, ...]:
+    """Return the in-process Mach-O LLD arguments for diagnostics/tests.
+
+    This does not invoke the linker and is available even when this build does
+    not contain LLD. It exists so Cy can verify the planned final-artifact link
+    inputs without falling back to ``clang++``.
+    """
+
+    array, count = _path_array(extra_objects)
+    payload = json.loads(take_string_result(native().lljit_executable_linker_arguments(
+        _as_bytes(str(obj_path), name="obj_path"),
+        _as_bytes(str(exe_path), name="exe_path"),
+        array,
+        count,
+    )))
+    if not isinstance(payload, list):
+        raise RuntimeError("invalid executable linker argument payload")
+    return tuple(str(item) for item in payload)
+
+
 def link_shared_library(
     obj_path: str | Path,
     shared_library_path: str | Path,
@@ -261,6 +286,26 @@ def link_shared_library(
 
         raise RuntimeError(take_error_message(result.error))
     return int(result.value)
+
+
+def planned_shared_library_linker_args(
+    obj_path: str | Path,
+    shared_library_path: str | Path,
+    *,
+    extra_objects: Sequence[str | Path] = (),
+) -> tuple[str, ...]:
+    """Return the planned in-process Mach-O LLD dylib arguments."""
+
+    array, count = _path_array(extra_objects)
+    payload = json.loads(take_string_result(native().lljit_shared_library_linker_arguments(
+        _as_bytes(str(obj_path), name="obj_path"),
+        _as_bytes(str(shared_library_path), name="shared_library_path"),
+        array,
+        count,
+    )))
+    if not isinstance(payload, list):
+        raise RuntimeError("invalid shared-library linker argument payload")
+    return tuple(str(item) for item in payload)
 
 
 def _cy_eh_support_report_from_diagnostics(report) -> CyEHSupportReport:

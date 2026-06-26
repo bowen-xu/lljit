@@ -110,6 +110,10 @@ LLD_HAS_DRIVER(macho)
 #define LLJIT_NATIVE_LLD_INCLUDE_DIR ""
 #endif
 
+#ifndef LLJIT_NATIVE_LLD_LIBRARY_DIR
+#define LLJIT_NATIVE_LLD_LIBRARY_DIR ""
+#endif
+
 #ifndef LLJIT_NATIVE_LLD_COMMON_LIBRARY
 #define LLJIT_NATIVE_LLD_COMMON_LIBRARY ""
 #endif
@@ -132,6 +136,10 @@ LLD_HAS_DRIVER(macho)
 
 #ifndef LLJIT_NATIVE_MACOS_MIN_VERSION
 #define LLJIT_NATIVE_MACOS_MIN_VERSION "11.0"
+#endif
+
+#ifndef LLJIT_NATIVE_CLANG_RT_OSX_LIBRARY
+#define LLJIT_NATIVE_CLANG_RT_OSX_LIBRARY ""
 #endif
 
 #ifndef LLJIT_NATIVE_CY_SUPPORT_RUNTIME_SOURCES
@@ -2870,6 +2878,10 @@ void append_lld_probe_details(std::ostringstream &out)
     out << ':';
     append_json_string(out, LLJIT_NATIVE_LLD_INCLUDE_DIR);
     out << ',';
+    append_json_string(out, "lld_library_dir");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_LLD_LIBRARY_DIR);
+    out << ',';
     append_json_string(out, "lld_common_library");
     out << ':';
     append_json_string(out, LLJIT_NATIVE_LLD_COMMON_LIBRARY);
@@ -2893,6 +2905,14 @@ void append_lld_probe_details(std::ostringstream &out)
     append_json_string(out, "macos_min_version");
     out << ':';
     append_json_string(out, LLJIT_NATIVE_MACOS_MIN_VERSION);
+    out << ',';
+    append_json_string(out, "cxx_standard_library");
+    out << ':';
+    append_json_string(out, "c++");
+    out << ',';
+    append_json_string(out, "clang_rt_osx_library");
+    out << ':';
+    append_json_string(out, LLJIT_NATIVE_CLANG_RT_OSX_LIBRARY);
     out << '}';
 }
 
@@ -2933,8 +2953,46 @@ std::vector<std::string> macho_lld_arguments(
     args.emplace_back(primary_object_path);
     for (uint64_t index = 0; index < extra_object_count; ++index)
         args.emplace_back(extra_object_paths[index]);
+    args.emplace_back("-lc++");
     args.emplace_back("-lSystem");
+    if (has_text(LLJIT_NATIVE_CLANG_RT_OSX_LIBRARY))
+        args.emplace_back(LLJIT_NATIVE_CLANG_RT_OSX_LIBRARY);
     return args;
+}
+
+std::string lld_arguments_to_json(const std::vector<std::string> &args)
+{
+    std::ostringstream out;
+    out << '[';
+    for (size_t index = 0; index < args.size(); ++index)
+    {
+        if (index != 0)
+            out << ',';
+        append_json_string(out, args[index]);
+    }
+    out << ']';
+    return out.str();
+}
+
+lljit_error_t *validate_final_link_inputs(
+    const char *object_path,
+    const char *output_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count,
+    const char *artifact_kind)
+{
+    if (!object_path || !*object_path)
+        return make_lljit_error_ptr(std::string(artifact_kind) + " link requires a primary object path");
+    if (!output_path || !*output_path)
+        return make_lljit_error_ptr(std::string(artifact_kind) + " link requires an output path");
+    if (extra_object_count != 0 && !extra_object_paths)
+        return make_lljit_error_ptr("extra object path count is non-zero but the path list is null");
+    for (uint64_t index = 0; index < extra_object_count; ++index)
+    {
+        if (!extra_object_paths[index] || !*extra_object_paths[index])
+            return make_lljit_error_ptr("extra object path list contains an empty entry");
+    }
+    return nullptr;
 }
 
 lljit_result_u64_t run_macho_lld(
@@ -3299,7 +3357,7 @@ extern "C" {
 
 uint32_t lljit_native_abi_version(void)
 {
-    return 32;
+    return 40;
 }
 
 const char *lljit_native_package_version(void)
@@ -4095,9 +4153,116 @@ void lljit_cy_ir_type_destroy(lljit_cy_ir_type_t *type)
     delete type;
 }
 
+int lljit_cy_ir_type_is_int(lljit_cy_ir_type_t *type)
+{
+    return type && type->type && llvm::isa<llvm::IntegerType>(type->type) ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_float(lljit_cy_ir_type_t *type)
+{
+    return type && type->type && type->type->isFloatTy() ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_double(lljit_cy_ir_type_t *type)
+{
+    return type && type->type && type->type->isDoubleTy() ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_pointer(lljit_cy_ir_type_t *type)
+{
+    return type && type->type && type->type->isPointerTy() ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_array(lljit_cy_ir_type_t *type)
+{
+    return type && type->type && llvm::isa<llvm::ArrayType>(type->type) ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_literal_struct(lljit_cy_ir_type_t *type)
+{
+    auto *struct_type = type && type->type ? llvm::dyn_cast<llvm::StructType>(type->type) : nullptr;
+    return struct_type && struct_type->isLiteral() ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_void(lljit_cy_ir_type_t *type)
+{
+    return type && type->type && type->type->isVoidTy() ? 1 : 0;
+}
+
+int lljit_cy_ir_type_is_function(lljit_cy_ir_type_t *type)
+{
+    return type && (type->function_type || (type->type && llvm::isa<llvm::FunctionType>(type->type))) ? 1 : 0;
+}
+
+lljit_result_u64_t lljit_cy_ir_type_int_width(lljit_cy_ir_type_t *type)
+{
+    if (!type || !type->type || !type->context || type->context->closed)
+        return {0, 0, make_lljit_error_ptr("Cy IR type is null or closed")};
+    auto *integer_type = llvm::dyn_cast<llvm::IntegerType>(type->type);
+    if (!integer_type)
+        return {0, 0, make_lljit_error_ptr("Cy IR type is not an integer type")};
+    return {1, integer_type->getBitWidth(), nullptr};
+}
+
+lljit_cy_ir_type_t *lljit_cy_ir_type_pointee_type(
+    lljit_cy_ir_type_t *type,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!type || !type->type || !type->context || type->context->closed)
+    {
+        set_error(error, "Cy IR type is null or closed");
+        return nullptr;
+    }
+    if (!type->pointee_type)
+    {
+        set_error(error, "Cy IR type does not carry pointee metadata");
+        return nullptr;
+    }
+    auto *native_function_type = llvm::dyn_cast<llvm::FunctionType>(type->pointee_type);
+    return new lljit_cy_ir_type{
+        type->context,
+        type->pointee_type,
+        nullptr,
+        native_function_type,
+    };
+}
+
 void lljit_cy_ir_value_destroy(lljit_cy_ir_value_t *value)
 {
     delete value;
+}
+
+int lljit_cy_ir_value_is_function(lljit_cy_ir_value_t *value)
+{
+    return value && value->value && llvm::isa<llvm::Function>(value->value) ? 1 : 0;
+}
+
+int lljit_cy_ir_value_is_global_variable(lljit_cy_ir_value_t *value)
+{
+    return value && value->value && llvm::isa<llvm::GlobalVariable>(value->value) ? 1 : 0;
+}
+
+lljit_cy_ir_type_t *lljit_cy_ir_value_type(
+    lljit_cy_ir_value_t *value,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!value || !value->value || !value->context || value->context->closed)
+    {
+        set_error(error, "Cy IR value is null or closed");
+        return nullptr;
+    }
+    llvm::Type *native_type = value->value->getType();
+    auto *native_function_type = llvm::dyn_cast<llvm::FunctionType>(native_type);
+    return new lljit_cy_ir_type{
+        value->context,
+        native_type,
+        value->pointee_type,
+        value->function_type ? value->function_type : native_function_type,
+    };
 }
 
 void lljit_cy_ir_module_destroy(lljit_cy_ir_module_t *module)
@@ -4519,6 +4684,199 @@ lljit_cy_ir_value_t *lljit_cy_ir_const_float(
     return new lljit_cy_ir_value{context, llvm::ConstantFP::get(type->type, value)};
 }
 
+lljit_cy_ir_value_t *lljit_cy_ir_const_bytes(
+    lljit_cy_ir_context_t *context,
+    lljit_cy_ir_type_t *type,
+    const char *data,
+    uint64_t size,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!context || context->closed)
+    {
+        set_error(error, "Cy IR context is null or closed");
+        return nullptr;
+    }
+    if (!type || type->context != context || !type->type)
+    {
+        set_error(error, "byte constant type is null or belongs to a different Cy IR context");
+        return nullptr;
+    }
+    if (!data && size > 0)
+    {
+        set_error(error, "byte constant data is null");
+        return nullptr;
+    }
+    auto *array_type = llvm::dyn_cast<llvm::ArrayType>(type->type);
+    if (!array_type || !array_type->getElementType()->isIntegerTy(8) || array_type->getNumElements() != size)
+    {
+        set_error(error, "byte constants require an LLVM [N x i8] array type with matching length");
+        return nullptr;
+    }
+    auto bytes = llvm::ArrayRef(reinterpret_cast<const uint8_t *>(data), static_cast<size_t>(size));
+    return new lljit_cy_ir_value{context, llvm::ConstantDataArray::get(context->context, bytes)};
+}
+
+lljit_cy_ir_value_t *lljit_cy_ir_const_aggregate(
+    lljit_cy_ir_context_t *context,
+    lljit_cy_ir_type_t *type,
+    lljit_cy_ir_value_t **values,
+    uint64_t value_count,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!context || context->closed)
+    {
+        set_error(error, "Cy IR context is null or closed");
+        return nullptr;
+    }
+    if (!type || type->context != context || !type->type)
+    {
+        set_error(error, "aggregate constant type is null or belongs to a different Cy IR context");
+        return nullptr;
+    }
+
+    std::vector<llvm::Constant *> constants;
+    constants.reserve(static_cast<size_t>(value_count));
+    for (uint64_t index = 0; index < value_count; ++index)
+    {
+        lljit_cy_ir_value_t *value = values ? values[index] : nullptr;
+        if (!value || value->context != context || !value->value)
+        {
+            set_error(error, "aggregate constant element is null or belongs to a different Cy IR context");
+            return nullptr;
+        }
+        auto *constant = llvm::dyn_cast<llvm::Constant>(value->value);
+        if (!constant)
+        {
+            set_error(error, "aggregate constant elements must be LLVM constants");
+            return nullptr;
+        }
+        constants.push_back(constant);
+    }
+
+    if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(type->type))
+    {
+        if (array_type->getNumElements() != value_count)
+        {
+            set_error(error, "array constant element count does not match array type");
+            return nullptr;
+        }
+        return new lljit_cy_ir_value{context, llvm::ConstantArray::get(array_type, constants)};
+    }
+    if (auto *struct_type = llvm::dyn_cast<llvm::StructType>(type->type))
+    {
+        if (struct_type->getNumElements() != value_count)
+        {
+            set_error(error, "struct constant element count does not match struct type");
+            return nullptr;
+        }
+        return new lljit_cy_ir_value{context, llvm::ConstantStruct::get(struct_type, constants)};
+    }
+
+    set_error(error, "aggregate constants require an LLVM array or struct type");
+    return nullptr;
+}
+
+lljit_cy_ir_value_t *lljit_cy_ir_const_bitcast(
+    lljit_cy_ir_value_t *value,
+    lljit_cy_ir_type_t *target_type,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!value || !value->context || value->context->closed || !value->value)
+    {
+        set_error(error, "constant bitcast value is null or belongs to a closed Cy IR context");
+        return nullptr;
+    }
+    if (!target_type || target_type->context != value->context || !target_type->type)
+    {
+        set_error(error, "constant bitcast target type is null or belongs to a different Cy IR context");
+        return nullptr;
+    }
+    auto *constant = llvm::dyn_cast<llvm::Constant>(value->value);
+    if (!constant)
+    {
+        set_error(error, "constant bitcast requires an LLVM constant value");
+        return nullptr;
+    }
+
+    llvm::Type *pointee_type = nullptr;
+    llvm::FunctionType *function_type = nullptr;
+    if (target_type->type->isPointerTy())
+    {
+        pointee_type = target_type->pointee_type ? target_type->pointee_type : infer_cy_ir_load_type(value);
+        function_type = target_type->function_type;
+    }
+    return new lljit_cy_ir_value{
+        value->context,
+        llvm::ConstantExpr::getBitCast(constant, target_type->type),
+        pointee_type,
+        function_type,
+    };
+}
+
+lljit_cy_ir_value_t *lljit_cy_ir_const_gep(
+    lljit_cy_ir_value_t *value,
+    lljit_cy_ir_value_t **indices,
+    uint64_t index_count,
+    lljit_error_t **error)
+{
+    if (error)
+        *error = nullptr;
+    if (!value || !value->context || value->context->closed || !value->value)
+    {
+        set_error(error, "constant GEP base value is null or belongs to a closed Cy IR context");
+        return nullptr;
+    }
+    auto *base_constant = llvm::dyn_cast<llvm::Constant>(value->value);
+    if (!base_constant)
+    {
+        set_error(error, "constant GEP requires an LLVM constant base value");
+        return nullptr;
+    }
+    llvm::Type *pointee_type = value->pointee_type ? value->pointee_type : infer_cy_ir_load_type(value);
+    if (!pointee_type)
+    {
+        set_error(error, "constant GEP requires a value with known pointee type");
+        return nullptr;
+    }
+
+    std::vector<llvm::Constant *> native_indices;
+    native_indices.reserve(static_cast<size_t>(index_count));
+    std::vector<llvm::Value *> index_values;
+    index_values.reserve(static_cast<size_t>(index_count));
+    for (uint64_t index = 0; index < index_count; ++index)
+    {
+        lljit_cy_ir_value_t *index_value = indices ? indices[index] : nullptr;
+        if (!index_value || index_value->context != value->context || !index_value->value)
+        {
+            set_error(error, "constant GEP index is null or belongs to a different Cy IR context");
+            return nullptr;
+        }
+        auto *index_constant = llvm::dyn_cast<llvm::Constant>(index_value->value);
+        if (!index_constant)
+        {
+            set_error(error, "constant GEP indices must be LLVM constants");
+            return nullptr;
+        }
+        native_indices.push_back(index_constant);
+        index_values.push_back(index_constant);
+    }
+
+    llvm::Type *result_pointee_type = nullptr;
+    if (llvm::Type *indexed_type = llvm::GetElementPtrInst::getIndexedType(pointee_type, index_values))
+        result_pointee_type = indexed_type;
+    return new lljit_cy_ir_value{
+        value->context,
+        llvm::ConstantExpr::getGetElementPtr(pointee_type, base_constant, native_indices),
+        result_pointee_type,
+    };
+}
+
 lljit_cy_ir_value_t *lljit_cy_ir_function_create(
     lljit_cy_ir_module_t *module,
     lljit_cy_ir_type_t *function_type,
@@ -4822,6 +5180,13 @@ lljit_result_u64_t lljit_cy_ir_block_is_terminated(lljit_cy_ir_block_t *block)
     if (!block || !block->block || !block->context || block->context->closed)
         return {0, 0, make_lljit_error_ptr("Cy IR block is null or closed")};
     return {1, block->block->getTerminator() ? 1u : 0u, nullptr};
+}
+
+lljit_result_u64_t lljit_cy_ir_block_is_empty(lljit_cy_ir_block_t *block)
+{
+    if (!block || !block->block || !block->context || block->context->closed)
+        return {0, 0, make_lljit_error_ptr("Cy IR block is null or closed")};
+    return {1, block->block->empty() ? 1u : 0u, nullptr};
 }
 
 lljit_cy_ir_builder_t *lljit_cy_ir_builder_at(
@@ -6079,19 +6444,40 @@ lljit_result_u64_t lljit_link_executable(
     const char **extra_object_paths,
     uint64_t extra_object_count)
 {
-    if (!object_path || !*object_path)
-        return {0, 0, make_lljit_error_ptr("executable link requires a primary object path")};
-    if (!executable_path || !*executable_path)
-        return {0, 0, make_lljit_error_ptr("executable link requires an output path")};
-    if (extra_object_count != 0 && !extra_object_paths)
-        return {0, 0, make_lljit_error_ptr("extra object path count is non-zero but the path list is null")};
-    for (uint64_t index = 0; index < extra_object_count; ++index)
-    {
-        if (!extra_object_paths[index] || !*extra_object_paths[index])
-            return {0, 0, make_lljit_error_ptr("extra object path list contains an empty entry")};
-    }
+    if (lljit_error_t *error = validate_final_link_inputs(
+            object_path,
+            executable_path,
+            extra_object_paths,
+            extra_object_count,
+            "executable"))
+        return {0, 0, error};
 
     return run_macho_lld(object_path, executable_path, extra_object_paths, extra_object_count, false);
+}
+
+lljit_result_string_t lljit_executable_linker_arguments(
+    const char *object_path,
+    const char *executable_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count)
+{
+    if (lljit_error_t *error = validate_final_link_inputs(
+            object_path,
+            executable_path,
+            extra_object_paths,
+            extra_object_count,
+            "executable"))
+        return {0, nullptr, error};
+    return {
+        1,
+        copy_c_string(lld_arguments_to_json(macho_lld_arguments(
+            object_path,
+            executable_path,
+            extra_object_paths,
+            extra_object_count,
+            false))),
+        nullptr,
+    };
 }
 
 lljit_result_string_t lljit_shared_library_linker_capabilities(void)
@@ -6131,19 +6517,40 @@ lljit_result_u64_t lljit_link_shared_library(
     const char **extra_object_paths,
     uint64_t extra_object_count)
 {
-    if (!object_path || !*object_path)
-        return {0, 0, make_lljit_error_ptr("shared-library link requires a primary object path")};
-    if (!shared_library_path || !*shared_library_path)
-        return {0, 0, make_lljit_error_ptr("shared-library link requires an output path")};
-    if (extra_object_count != 0 && !extra_object_paths)
-        return {0, 0, make_lljit_error_ptr("extra object path count is non-zero but the path list is null")};
-    for (uint64_t index = 0; index < extra_object_count; ++index)
-    {
-        if (!extra_object_paths[index] || !*extra_object_paths[index])
-            return {0, 0, make_lljit_error_ptr("extra object path list contains an empty entry")};
-    }
+    if (lljit_error_t *error = validate_final_link_inputs(
+            object_path,
+            shared_library_path,
+            extra_object_paths,
+            extra_object_count,
+            "shared-library"))
+        return {0, 0, error};
 
     return run_macho_lld(object_path, shared_library_path, extra_object_paths, extra_object_count, true);
+}
+
+lljit_result_string_t lljit_shared_library_linker_arguments(
+    const char *object_path,
+    const char *shared_library_path,
+    const char **extra_object_paths,
+    uint64_t extra_object_count)
+{
+    if (lljit_error_t *error = validate_final_link_inputs(
+            object_path,
+            shared_library_path,
+            extra_object_paths,
+            extra_object_count,
+            "shared-library"))
+        return {0, nullptr, error};
+    return {
+        1,
+        copy_c_string(lld_arguments_to_json(macho_lld_arguments(
+            object_path,
+            shared_library_path,
+            extra_object_paths,
+            extra_object_count,
+            true))),
+        nullptr,
+    };
 }
 
 uint64_t lljit_eh_test_throw_i64_address(void)
