@@ -19,6 +19,82 @@ producer side must also remove `llvmlite.ir` so the final Cy toolchain has no
 LLVM 22 API coverage is still recorded in `.codex/docs/api-coverage-llvm-22.md`,
 but that file belongs to the deprecated public-package completeness plan.
 
+## Latest Native IR Producer Progress
+
+The active producer follow-up plan is
+`.codex/plans/cy-native-ir-producer-plan.md`. The current implementation has
+advanced several of that plan's compatibility phases:
+
+- Pointer-to-aggregate legacy "bitcasts" are now treated as opaque-pointer
+  metadata reannotation in the Cy IR C API rather than as invalid LLVM
+  `CreateBitCast(ptr, aggregate)` operations.
+- Store coercion now detects aggregate destinations with pointer sources and
+  emits a load of the aggregate value before storing, fixing raw class-value
+  copy lowering under opaque pointers.
+- Native type/value handles now expose additional llvmlite-compatible surface
+  needed by current Python codegen: array `.element` / `.count` and builder
+  arithmetic/bitwise method proxies such as `builder.add(...)`.
+- GEP lowering can recover pointee metadata from MIR `ref` / `cref` / `uref`
+  types when the runtime value is an opaque pointer without attached metadata.
+- Aggregate type/value handles now preserve direct pointer/function element
+  metadata through null constants, aggregate constants, load, insertvalue, and
+  extractvalue. This is enough for tuple iterator pointer slots and representative
+  vref table access paths under LLVM opaque pointers.
+- Tuple iterator storage now treats the tuple slot as `ref[tuple[...]]`, so the
+  iterator stores a tuple address instead of copying tuple aggregate bytes into a
+  pointer field.
+- Vref table helper code explicitly reannotates vtable pointers and erased
+  function-slot pointers at the Cy ABI boundary.
+- Class assignment integration tests now accept LLVM 22 opaque-pointer textual
+  IR while continuing to verify semantic behavior: `call` versus `invoke`,
+  target symbols, zero-cost EH lowering, absence of legacy EH state, module
+  init/fini behavior, and runtime results.
+- Container and iterator producer fixes now cover several previously crashing
+  paths: aggregate temporary stores copy the pointed-to aggregate value instead
+  of storing raw `ptr` into aggregate slots, saved iterator cleanup loads the
+  saved iterator pointer before GEP, array iterator storage slots are typed as
+  `ref[array[...]]`, and return lowering uses the MIR return type before
+  falling back to the declared LLVM function signature. These fixes keep the
+  compatibility behavior at the producer/codegen boundary rather than expanding
+  `lljit` into a general Python IRBuilder clone.
+- Native constant handles now expose llvmlite-compatible `.constant` metadata.
+  Null constants report `constant is None`, while integer, floating, bytes, and
+  aggregate constants preserve their Python payload. This fixes variant
+  hash/equality wrapper lowering paths that call `_is_null_constant(...)`.
+- Array value-boundary retain now treats pointer-backed array values as array
+  addresses and loads them before `extractvalue`, including native handles whose
+  equivalent array type metadata is not the same handle identity. This removes a
+  native-provider segfault in vref interface array parameter lowering.
+- Function type and function value metadata now preserve aggregate element
+  pointee/function metadata for native function parameters and returns. This
+  lets vref method wrappers load vtable fields and callable arguments from
+  aggregate function arguments without falling back to textual typed-pointer
+  assumptions.
+- Class values stored in variant payloads are normalized to inline aggregate
+  values before storage. Variant member address lowering can therefore return
+  the payload address for both direct constructor and type-object constructor
+  paths, fixing class-interface `isinstance` narrowing after attr/subscript
+  assignment and callable parameters over `variant[Class, None]`.
+- Recent verification:
+  - `tests.unit.test_native_ir_provider`,
+    `tests.unit.test_codegen_ir_factory`,
+    `tests.unit.test_cy_lljit_backend_audit`,
+    `tests.integration.test_lljit_backend_integration`, and
+    `tests.integration.test_lljit_status_cli`: 119 tests OK.
+  - `tests.integration.test_class_assign_integration`,
+    `tests.integration.test_tuple_integration`,
+    `tests.integration.test_container_integration`, and
+    `tests.integration.test_vref_integration`: 418 tests OK.
+  - Full `tests.integration.test_vref_integration`: 207 tests OK, including
+    vref callable parameters with variant class arguments, type-object
+    construction into variants, and class-interface narrowing invalidation after
+    attr/subscript assignment.
+  - `lljit` submodule unittest discovery: 242 tests OK.
+  - `./cy run fibonacci.cy`: prints `102334155`.
+  - `./cy lljit-status --enforce-complete`: complete, 10/10 gates.
+  - `python tools/audit_cy_lljit_backend.py`: only the two approved
+    test/tooling `llvmlite.ir` fixtures remain.
+
 ## Cy Backend Migration Guardrails
 
 - `tools/audit_cy_lljit_backend.py` inventories the current Cy backend migration
@@ -138,6 +214,17 @@ but that file belongs to the deprecated public-package completeness plan.
   target from the provider contract map. This keeps future work method-by-method
   and prevents a registry-level `NotImplementedError` from hiding which
   producer API still needs implementation.
+- The native producer compatibility layer now covers function-level attributes
+  and common llvmlite-style value metadata used by existing Cy codegen:
+  `function_add_attribute()` maps to `llvm::Function::addFnAttr(...)`, native
+  function handles expose `.name` and `.is_declaration`, and nested pointer
+  metadata is preserved across `alloca` / `load` so loaded function-pointer and
+  pointee types remain available to the provider. This fixes the previous
+  `_NativeIRHandle` failure path where existing codegen attempted to add
+  `alwaysinline`, `nounwind`, or `readnone` attributes through
+  `llvm_func.attributes.add(...)`; those call sites now route through the
+  provider boundary. Void-returning native call/invoke construction also avoids
+  passing a result name to LLVM, matching LLVM verifier requirements.
 - `python tools/audit_cy_lljit_backend.py --enforce-current-inventory
   --enforce-producer-ir-surface --enforce-no-external-build-tools
   --enforce-no-support-ir-hot-path
@@ -1418,6 +1505,60 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
 - Packaging work should focus on making the native LLJIT backend importable from
   the cy-lang development environment.
 
+### Native Code Organization
+
+- `lljit_native` is no longer a single-translation-unit native library. The
+  first refactor pass moved build/version metadata C APIs into
+  `src/native/build_info_api.cpp`, Cy support-runtime symbol/info reporting into
+  `src/native/cy_support_runtime_api.cpp`, EH test probe addresses and cleanup
+  counters into `src/native/eh_test_api.cpp`, and public error/string/transform
+  output C APIs into `src/native/error_api.cpp`. Safe-entry call wrappers now
+  live in `src/native/safe_entry_api.cpp`, keeping Cy/native exception boundary
+  handling separate from the ORC engine/JITDylib implementation. Object-file
+  inspection now lives in `src/native/object_inspection_api.cpp`, keeping
+  diagnostic object parsing separate from ORC lookup and execution APIs. Final
+  artifact creation and in-process link argument construction now live in
+  `src/native/final_artifact_api.cpp`, separating `cy build` artifact plumbing
+  from the remaining ORC engine/JITDylib implementation.
+- The next refactor batch promoted shared implementation helpers out of
+  `c_api.cpp`: `src/native/native_common.cpp` now owns common error
+  conversion, native-target initialization, string/bytes copying, `has_text`,
+  and JSON string emission; `src/native/llvm_module_utils.cpp` now owns textual
+  LLVM IR parse/verify/print, target-machine setup, and PassBuilder module
+  optimization helpers. The low-dependency IR backend exports
+  `lljit_supported_targets`, `lljit_optimize_ir`, `lljit_verify_ir`,
+  `lljit_link_ir_modules`, and `lljit_emit_object` now live in
+  `src/native/ir_transform_api.cpp`. `src/native/symbol_utils.cpp` now owns
+  shared ORC symbol helpers such as raw flag conversion, mangling/interning,
+  alias-map construction, symbol-result conversion, and symbol JSON helpers.
+  `src/native/cy_ir_api.cpp` now owns the Cy-specific native LLVM IR producer
+  surface, including the `lljit_cy_ir_*` opaque handles, builder helpers, and
+  C ABI functions used by `cyc.codegen.native_ir_provider`.
+  `src/native/indirection_api.cpp` now owns local indirect-stubs manager and
+  local lazy call-through manager APIs. Lazy reexports still remain with the
+  JITDylib/resource-tracker code because they depend on JITDylib link semantics
+  and resource ownership.
+- `src/native/c_api_internal.h` now owns the shared internal definitions for
+  opaque C ABI structs such as `lljit_error`, `lljit_transform_output`, and the
+  Cy IR producer handles, plus the internal helper declarations shared by
+  extracted translation units. This gives later native splits a controlled
+  internal boundary without polluting the public `c_api.h` surface.
+- The remaining monolithic `src/native/c_api.cpp` body has now been split in one
+  batch. The file is a 4-line compatibility translation unit; 282 top-level
+  definitions moved into feature-specific files including `engine_core_api.cpp`,
+  `execution_session_api.cpp`, `jitdylib_api.cpp`, `jtmb_runtime_api.cpp`,
+  `layer_api.cpp`, `materialization_api.cpp`, `orc_common.cpp`, and
+  `thread_safe_module_api.cpp`. `src/native/c_api_internal.h` now owns the
+  shared opaque-handle structs and internal helper declarations needed by those
+  translation units.
+- The full split was verified by rebuilding `lljit_native`, running 90 focused
+  lljit-side tests, running `cy lljit-status --enforce-complete`, running
+  `./cy run fibonacci.cy`, and running the 94-test root native producer / audit /
+  Fibonacci integration set.
+- `setup.py build_ext` now ad-hoc signs copied Darwin dylibs after CMake builds
+  them. This prevents local `ctypes.CDLL(...)` smoke tests from failing on a
+  freshly relinked `liblljit_native.dylib` with macOS library-load policy errors.
+
 ## Current Verification Commands
 
 ```bash
@@ -1521,6 +1662,11 @@ Typeflow bridge coverage for build artifact generation now verifies
 `typeflow_return_gate` forwarding through `compile_to_object()` instead of the
 removed native executable cache path.
 70 focused lljit backend/facade/smoke/diagnostics tests passed.
+After the current native source split, `PYTHONPATH=src .venv/bin/python -m
+unittest tests.test_backend tests.test_diagnostics tests.test_facade
+tests.test_materialization tests.test_smoke tests.test_runtime` passes 90
+lljit-side tests, and the root focused native producer / audit / Fibonacci
+integration set still passes 94 tests.
 The local smokes returned 42 through the default `jit_execute()`
 compatibility entrypoint.
 Current migration audit total is 2 findings, both outside production source:
@@ -1552,6 +1698,51 @@ verified gate count, not a subjective estimate: it currently reports `10/10`
 gates complete on this machine. The human `cy lljit-status` output prints the
 same `verified progress` line so the user-facing percentage stays tied to the
 status audit.
+
+### Latest Native IR Producer Progress
+
+The native producer compatibility layer now preserves enough aggregate and
+pointer metadata to cover more tuple/vref paths under LLVM opaque pointers:
+
+- aggregate type handles record direct element pointer/function metadata;
+- aggregate value handles preserve direct element metadata through null
+  constants, aggregate constants, load, insertvalue, and extractvalue;
+- global variables carry pointee aggregate element metadata so vtable globals
+  can be loaded through typed metadata;
+- GEP into pointer-valued aggregate fields can preserve the loaded pointer's
+  pointee metadata;
+- tuple iterator tuple slots are now typed as `ref[tuple[...]]`, so the iterator
+  stores tuple addresses instead of copying tuple aggregate bytes into a pointer
+  field;
+- vref table helper code explicitly reannotates vtable pointers and vtable slot
+  pointers at the Cy ABI boundary instead of depending on recursive native
+  metadata inference.
+
+Focused verification from this milestone:
+
+- `python -m unittest tests.unit.test_native_ir_provider tests.unit.test_codegen_ir_factory`
+  passed 38 tests.
+- `python -m unittest tests.integration.test_class_assign_integration` passed
+  26 tests.
+- Two representative vref integration cases now pass:
+  `test_class_can_explicitly_implement_protocol` and
+  `test_associated_type_binding_order_does_not_change_vtable_identity`.
+- The initial tuple milestone reached 57/58 tests. Later producer fixes for
+  tuple slots and class-value equality paths moved the combined class-assignment
+  plus tuple integration run to 84 tests OK.
+- The container suite later reached 127 tests OK after adding LLVM 22
+  opaque-pointer-compatible IR assertion helpers and native constant metadata
+  compatibility.
+- Full vref integration now passes 207 tests, including the former interface
+  array parameter segfault, callable variant-class parameter ABI case,
+  type-object construction into variants, and class-interface narrowing
+  invalidation after attr/subscript assignment.
+- `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_*.py'`
+  passes 242 lljit-side tests.
+- `./cy run fibonacci.cy` returns `102334155`.
+- `./cy lljit-status --enforce-complete` succeeds with `10/10` gates.
+- `python tools/audit_cy_lljit_backend.py` reports only the two approved
+  test/tooling `llvmlite.ir` fixtures.
 ```
 
 ## Next Implementation Priorities
@@ -1564,7 +1755,11 @@ status audit.
    `alwaysinline` IR, ordinary runtime support remains native symbols, and any
    future IR-level helper fragments must be cached/package-built rather than
    linked from `support.ll` on the hot path.
-3. Add broader Cy-shaped EH validation fixtures only where they exercise real
+3. Continue native producer integration cleanup from
+   `.codex/plans/cy-native-ir-producer-plan.md`: classify and fix remaining
+   tuple/container/vref/exception failures as either producer metadata gaps,
+   runtime backend issues, or pre-existing semantic mismatches.
+4. Add broader Cy-shaped EH validation fixtures only where they exercise real
    LLJIT semantics, especially remaining edge cases around
    error reporting and complex cleanup graphs before declaring the LLJIT backend
    complete. The current integration suite already covers personality,

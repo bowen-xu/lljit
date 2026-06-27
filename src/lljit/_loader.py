@@ -496,6 +496,14 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_cy_ir_type_pointee_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_type_element_count.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_type_element_count.restype = U64Result
+    lib.lljit_cy_ir_type_element_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_type_element_type.restype = ctypes.c_void_p
     lib.lljit_cy_ir_value_destroy.argtypes = [ctypes.c_void_p]
     lib.lljit_cy_ir_value_destroy.restype = None
     lib.lljit_cy_ir_value_is_function.argtypes = [ctypes.c_void_p]
@@ -507,6 +515,16 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_cy_ir_value_type.restype = ctypes.c_void_p
+    lib.lljit_cy_ir_value_name.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_value_name.restype = StringResult
+    lib.lljit_cy_ir_value_set_name.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_value_set_name.restype = ctypes.c_int
+    lib.lljit_cy_ir_function_is_declaration.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_function_is_declaration.restype = ctypes.c_int
     lib.lljit_cy_ir_module_destroy.argtypes = [ctypes.c_void_p]
     lib.lljit_cy_ir_module_destroy.restype = None
     lib.lljit_cy_ir_block_destroy.argtypes = [ctypes.c_void_p]
@@ -695,6 +713,12 @@ def _load_native() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.lljit_cy_ir_function_set_personality.restype = ctypes.c_int
+    lib.lljit_cy_ir_function_add_attribute.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_function_add_attribute.restype = ctypes.c_int
     lib.lljit_cy_ir_global_set_constant.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int,

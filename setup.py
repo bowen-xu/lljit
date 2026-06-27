@@ -70,6 +70,7 @@ class CMakeBuild(build_ext):
         for destination in self._native_destinations():
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(built_lib, destination)
+            self._ad_hoc_sign_darwin_library(destination)
         built_archive = self._find_built_support_archive(build_temp, required=False)
         if built_archive is not None:
             for destination in self._support_archive_destinations():
@@ -99,6 +100,15 @@ class CMakeBuild(build_ext):
         if os.uname().sysname == "Darwin":
             return "liblljit_native.dylib"
         return "liblljit_native.so"
+
+    @staticmethod
+    def _ad_hoc_sign_darwin_library(path: Path) -> None:
+        if os.name == "nt" or os.uname().sysname != "Darwin":
+            return
+        codesign = shutil.which("codesign")
+        if not codesign:
+            return
+        subprocess.check_call([codesign, "--force", "--sign", "-", str(path)])
 
     @staticmethod
     def _support_archive_name() -> str:

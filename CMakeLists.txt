@@ -186,7 +186,27 @@ if(APPLE AND NOT LLJIT_CLANG_RT_OSX_LIBRARY)
 endif()
 
 add_library(lljit_native SHARED
-  src/native/c_api.cpp
+  src/native/build_info_api.cpp
+  src/native/cy_ir_api.cpp
+  src/native/cy_support_runtime_api.cpp
+  src/native/eh_test_api.cpp
+  src/native/engine_core_api.cpp
+  src/native/error_api.cpp
+  src/native/execution_session_api.cpp
+  src/native/final_artifact_api.cpp
+  src/native/indirection_api.cpp
+  src/native/ir_transform_api.cpp
+  src/native/jitdylib_api.cpp
+  src/native/jtmb_runtime_api.cpp
+  src/native/layer_api.cpp
+  src/native/llvm_module_utils.cpp
+  src/native/materialization_api.cpp
+  src/native/native_common.cpp
+  src/native/object_inspection_api.cpp
+  src/native/orc_common.cpp
+  src/native/safe_entry_api.cpp
+  src/native/symbol_utils.cpp
+  src/native/thread_safe_module_api.cpp
 )
 
 set(LLJIT_CY_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../support" CACHE PATH "Path to cy-lang support runtime sources")

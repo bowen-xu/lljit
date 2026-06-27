@@ -390,12 +390,24 @@ LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_cy_ir_type_int_width(lljit_cy_ir_ty
 LLJIT_NATIVE_EXPORT lljit_cy_ir_type_t *lljit_cy_ir_type_pointee_type(
     lljit_cy_ir_type_t *type,
     lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_cy_ir_type_element_count(
+    lljit_cy_ir_type_t *type);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_type_t *lljit_cy_ir_type_element_type(
+    lljit_cy_ir_type_t *type,
+    uint64_t index,
+    lljit_error_t **error);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_value_destroy(lljit_cy_ir_value_t *value);
 LLJIT_NATIVE_EXPORT int lljit_cy_ir_value_is_function(lljit_cy_ir_value_t *value);
 LLJIT_NATIVE_EXPORT int lljit_cy_ir_value_is_global_variable(lljit_cy_ir_value_t *value);
 LLJIT_NATIVE_EXPORT lljit_cy_ir_type_t *lljit_cy_ir_value_type(
     lljit_cy_ir_value_t *value,
     lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_result_string_t lljit_cy_ir_value_name(lljit_cy_ir_value_t *value);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_value_set_name(
+    lljit_cy_ir_value_t *value,
+    const char *name,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_function_is_declaration(lljit_cy_ir_value_t *function);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_module_destroy(lljit_cy_ir_module_t *module);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_block_destroy(lljit_cy_ir_block_t *block);
 LLJIT_NATIVE_EXPORT void lljit_cy_ir_builder_destroy(lljit_cy_ir_builder_t *builder);
@@ -523,6 +535,10 @@ LLJIT_NATIVE_EXPORT int lljit_cy_ir_value_set_linkage(
 LLJIT_NATIVE_EXPORT int lljit_cy_ir_function_set_personality(
     lljit_cy_ir_value_t *function,
     lljit_cy_ir_value_t *personality,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_function_add_attribute(
+    lljit_cy_ir_value_t *function,
+    const char *attribute,
     lljit_error_t **error);
 LLJIT_NATIVE_EXPORT int lljit_cy_ir_global_set_constant(
     lljit_cy_ir_value_t *global_value,
