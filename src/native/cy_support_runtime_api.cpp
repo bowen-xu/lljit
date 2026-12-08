@@ -188,7 +188,9 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
     append_symbol("cy_list_set_slice", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_set_slice));
 
     append_symbol("cy_dict_create", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_create));
+    append_symbol("cy_dict_create_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_create_ex));
     append_symbol("cy_dict_free", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_free));
+    append_symbol("cy_dict_free_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_free_ex));
     append_symbol("cy_dict_set", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_set));
     append_symbol("cy_dict_get_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_get_ref));
     append_symbol("cy_dict_key_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_key_ref));
@@ -198,7 +200,9 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
     append_symbol("cy_dict_len", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_len));
 
     append_symbol("cy_set_create", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_create));
+    append_symbol("cy_set_create_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_create_ex));
     append_symbol("cy_set_free", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_free));
+    append_symbol("cy_set_free_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_free_ex));
     append_symbol("cy_set_add", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_add));
     append_symbol("cy_set_elem_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_elem_ref));
     append_symbol("cy_set_contains", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_contains));
@@ -207,6 +211,10 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
 
     append_symbol("cy_throw", LLJIT_CY_FUNCTION_ADDRESS(&cy_throw));
     append_symbol("cy_rethrow", LLJIT_CY_FUNCTION_ADDRESS(&cy_rethrow));
+    append_symbol("cy_terminate", LLJIT_CY_FUNCTION_ADDRESS(&cy_terminate));
+    append_symbol("cy_eh_enter_active_unwind", LLJIT_CY_FUNCTION_ADDRESS(&cy_eh_enter_active_unwind));
+    append_symbol("cy_eh_leave_active_unwind", LLJIT_CY_FUNCTION_ADDRESS(&cy_eh_leave_active_unwind));
+    append_symbol("cy_eh_is_active_unwind", LLJIT_CY_FUNCTION_ADDRESS(&cy_eh_is_active_unwind));
     append_symbol("cy_begin_catch", LLJIT_CY_FUNCTION_ADDRESS(&cy_begin_catch));
     append_symbol("cy_end_catch", LLJIT_CY_FUNCTION_ADDRESS(&cy_end_catch));
     append_symbol("cy_caught_exception_type_id", LLJIT_CY_FUNCTION_ADDRESS(&cy_caught_exception_type_id));
