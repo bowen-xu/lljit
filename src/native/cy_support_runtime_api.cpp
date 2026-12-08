@@ -186,6 +186,9 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
     append_symbol("cy_list_len", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_len));
     append_symbol("cy_list_slice", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_slice));
     append_symbol("cy_list_set_slice", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_set_slice));
+    append_symbol("cy_list_elem_is_initialized", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_elem_is_initialized));
+    append_symbol("cy_list_elem_set_initialized", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_elem_set_initialized));
+    append_symbol("cy_list_elem_begin_destroy", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_elem_begin_destroy));
 
     append_symbol("cy_dict_create", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_create));
     append_symbol("cy_dict_create_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_create_ex));
