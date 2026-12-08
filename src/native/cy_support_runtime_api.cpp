@@ -215,6 +215,13 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
     append_symbol("cy_eh_enter_active_unwind", LLJIT_CY_FUNCTION_ADDRESS(&cy_eh_enter_active_unwind));
     append_symbol("cy_eh_leave_active_unwind", LLJIT_CY_FUNCTION_ADDRESS(&cy_eh_leave_active_unwind));
     append_symbol("cy_eh_is_active_unwind", LLJIT_CY_FUNCTION_ADDRESS(&cy_eh_is_active_unwind));
+    append_symbol("cy_cleanup_stack_init", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_init));
+    append_symbol("cy_cleanup_stack_mark", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_mark));
+    append_symbol("cy_cleanup_stack_push", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_push));
+    append_symbol("cy_cleanup_stack_deactivate", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_deactivate));
+    append_symbol("cy_cleanup_stack_destroy_slot", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_destroy_slot));
+    append_symbol("cy_cleanup_stack_drain", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_drain));
+    append_symbol("cy_cleanup_stack_drain_and_destroy", LLJIT_CY_FUNCTION_ADDRESS(&cy_cleanup_stack_drain_and_destroy));
     append_symbol("cy_begin_catch", LLJIT_CY_FUNCTION_ADDRESS(&cy_begin_catch));
     append_symbol("cy_end_catch", LLJIT_CY_FUNCTION_ADDRESS(&cy_end_catch));
     append_symbol("cy_caught_exception_type_id", LLJIT_CY_FUNCTION_ADDRESS(&cy_caught_exception_type_id));
