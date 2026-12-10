@@ -784,3 +784,127 @@ def bind_ir_api(lib: ctypes.CDLL) -> None:
     ]
 
     lib.lljit_cy_ir_builder_resume.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_builder_create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_builder_create.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_builder_finalize.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_builder_finalize.restype = ctypes.c_int
+
+    lib.lljit_cy_ir_debug_builder_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_debug_builder_destroy.restype = None
+
+    lib.lljit_cy_ir_di_scope_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_di_scope_destroy.restype = None
+
+    lib.lljit_cy_ir_di_type_destroy.argtypes = [ctypes.c_void_p]
+    lib.lljit_cy_ir_di_type_destroy.restype = None
+
+    lib.lljit_cy_ir_debug_default_file.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_default_file.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_file.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_file.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_basic_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint64,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_basic_type.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_pointer_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_pointer_type.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_array_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_array_type.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_struct_type.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_struct_type.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_debug_function.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint64,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_function.restype = ctypes.c_void_p
+
+    lib.lljit_cy_ir_builder_set_debug_location.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_set_debug_location.restype = ctypes.c_int
+
+    lib.lljit_cy_ir_builder_clear_debug_location.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_builder_clear_debug_location.restype = ctypes.c_int
+
+    lib.lljit_cy_ir_debug_declare_local.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.lljit_cy_ir_debug_declare_local.restype = ctypes.c_int

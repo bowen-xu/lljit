@@ -187,6 +187,7 @@ endif()
 
 add_library(lljit_native SHARED
   src/native/build_info_api.cpp
+  src/native/cy_debug_info_api.cpp
   src/native/cy_ir_api.cpp
   src/native/cy_support_runtime_api.cpp
   src/native/eh_test_api.cpp

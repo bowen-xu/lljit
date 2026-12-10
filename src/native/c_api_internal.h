@@ -12,6 +12,8 @@
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DIBuilder.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LLVMContext.h"
@@ -344,6 +346,28 @@ struct lljit_cy_ir_builder
 {
     lljit_cy_ir_context_t *context = nullptr;
     llvm::IRBuilder<> *builder = nullptr;
+};
+
+struct lljit_cy_ir_debug_builder
+{
+    lljit_cy_ir_context_t *context = nullptr;
+    llvm::Module *module = nullptr;
+    std::unique_ptr<llvm::DIBuilder> builder;
+    llvm::DIFile *default_file = nullptr;
+    llvm::DICompileUnit *compile_unit = nullptr;
+    bool finalized = false;
+};
+
+struct lljit_cy_ir_di_scope
+{
+    lljit_cy_ir_context_t *context = nullptr;
+    llvm::DIScope *scope = nullptr;
+};
+
+struct lljit_cy_ir_di_type
+{
+    lljit_cy_ir_context_t *context = nullptr;
+    llvm::DIType *type = nullptr;
 };
 
 void append_error_message(std::string &message, const std::string &part);

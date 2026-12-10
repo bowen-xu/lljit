@@ -39,6 +39,9 @@ typedef struct lljit_cy_ir_value lljit_cy_ir_value_t;
 typedef struct lljit_cy_ir_module lljit_cy_ir_module_t;
 typedef struct lljit_cy_ir_block lljit_cy_ir_block_t;
 typedef struct lljit_cy_ir_builder lljit_cy_ir_builder_t;
+typedef struct lljit_cy_ir_debug_builder lljit_cy_ir_debug_builder_t;
+typedef struct lljit_cy_ir_di_scope lljit_cy_ir_di_scope_t;
+typedef struct lljit_cy_ir_di_type lljit_cy_ir_di_type_t;
 typedef struct lljit_error lljit_error_t;
 
 typedef enum lljit_error_kind {
@@ -870,6 +873,91 @@ LLJIT_NATIVE_EXPORT int lljit_cy_ir_landingpad_add_catch_clause(
 LLJIT_NATIVE_EXPORT lljit_cy_ir_value_t *lljit_cy_ir_builder_resume(
     lljit_cy_ir_builder_t *builder,
     lljit_cy_ir_value_t *value,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_debug_builder_t *lljit_cy_ir_debug_builder_create(
+    lljit_cy_ir_module_t *module,
+    const char *filename,
+    const char *directory,
+    const char *producer,
+    int is_optimized,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_debug_builder_finalize(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT void lljit_cy_ir_debug_builder_destroy(
+    lljit_cy_ir_debug_builder_t *debug_builder);
+LLJIT_NATIVE_EXPORT void lljit_cy_ir_di_scope_destroy(
+    lljit_cy_ir_di_scope_t *scope);
+LLJIT_NATIVE_EXPORT void lljit_cy_ir_di_type_destroy(
+    lljit_cy_ir_di_type_t *di_type);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_scope_t *lljit_cy_ir_debug_default_file(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_scope_t *lljit_cy_ir_debug_file(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    const char *filename,
+    const char *directory,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_type_t *lljit_cy_ir_debug_basic_type(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    const char *name,
+    uint64_t size_in_bits,
+    uint32_t dwarf_encoding,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_type_t *lljit_cy_ir_debug_pointer_type(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_cy_ir_di_type_t *pointee_type,
+    const char *name,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_type_t *lljit_cy_ir_debug_array_type(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_cy_ir_di_type_t *element_type,
+    uint64_t element_count,
+    lljit_cy_ir_type_t *ir_array_type,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_type_t *lljit_cy_ir_debug_struct_type(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_cy_ir_di_scope_t *file_scope,
+    const char *name,
+    uint32_t line,
+    lljit_cy_ir_type_t *ir_struct_type,
+    const char **member_names,
+    lljit_cy_ir_di_type_t **member_types,
+    uint64_t member_count,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT lljit_cy_ir_di_scope_t *lljit_cy_ir_debug_function(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_cy_ir_di_scope_t *file_scope,
+    lljit_cy_ir_value_t *function_value,
+    const char *name,
+    const char *linkage_name,
+    uint32_t line,
+    uint32_t scope_line,
+    lljit_cy_ir_di_type_t *return_type,
+    lljit_cy_ir_di_type_t **param_types,
+    uint64_t param_count,
+    int is_local_to_unit,
+    int is_optimized,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_builder_set_debug_location(
+    lljit_cy_ir_builder_t *builder,
+    lljit_cy_ir_di_scope_t *local_scope,
+    uint32_t line,
+    uint32_t column,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_builder_clear_debug_location(
+    lljit_cy_ir_builder_t *builder,
+    lljit_error_t **error);
+LLJIT_NATIVE_EXPORT int lljit_cy_ir_debug_declare_local(
+    lljit_cy_ir_debug_builder_t *debug_builder,
+    lljit_cy_ir_di_scope_t *local_scope,
+    lljit_cy_ir_di_scope_t *file_scope,
+    lljit_cy_ir_value_t *storage_value,
+    lljit_cy_ir_block_t *insert_block,
+    const char *name,
+    uint32_t line,
+    uint32_t arg_index_1based,
+    lljit_cy_ir_di_type_t *var_type,
     lljit_error_t **error);
 LLJIT_NATIVE_EXPORT lljit_result_u64_t lljit_create_static_archive(
     const char *archive_path,
