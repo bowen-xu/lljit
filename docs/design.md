@@ -9,7 +9,7 @@ backend and expose only the interfaces needed by cy-lang.
 
 The active design is now:
 
-- `.codex/cy-lang-lljit-design.md`
+- `docs/cy-lang-integration.md`
 
 Keep this document only as historical context and as a source of reusable
 technical notes. Do not use it as the implementation target unless the project

@@ -17,7 +17,7 @@ The new goal is to make `lljit` a focused native LLVM backend for cy-lang:
 - expose a small, stable Python surface that matches `cyc.support`;
 - keep the native C ABI narrow enough to maintain.
 
-The old broad package design is kept in `.codex/design.md` as deprecated
+The old broad package design is kept in `docs/design.md` as deprecated
 historical context. It should not drive implementation priorities.
 
 ## 2. Non-Goals

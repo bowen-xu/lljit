@@ -4,8 +4,8 @@ This standard covers handwritten LLJIT-owned C++
 under `src/native/` and LLJIT-owned native test code. Cy's parent `support/`,
 generated code, build outputs, dependencies, and vendored code are outside this
 scope. The parent repository's instructions and the active LLJIT design
-`.codex/cy-lang-lljit-design.md` remain authoritative; the historical
-`.codex/design.md` is deprecated and is not an implementation specification.
+`docs/cy-lang-integration.md` remain authoritative; the historical
+`docs/design.md` is deprecated and is not an implementation specification.
 The companion C ABI and ctypes standard governs that boundary separately.
 
 ## Build and organization

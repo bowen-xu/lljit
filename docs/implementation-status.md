@@ -1,9 +1,9 @@
 # Implementation Status
 
 This file tracks the implementation state of the current code. The active design
-target is `.codex/cy-lang-lljit-design.md`.
+target is `docs/cy-lang-integration.md`.
 
-The previous broad public-package design in `.codex/design.md` is deprecated and
+The previous broad public-package design in `docs/design.md` is deprecated and
 should be treated as historical context only.
 
 ## Current Target
@@ -16,13 +16,13 @@ is required but is not the only design driver. After the backend migration, the
 producer side must also remove `llvmlite.ir` so the final Cy toolchain has no
 `llvmlite` dependency.
 
-LLVM 22 API coverage is still recorded in `.codex/docs/api-coverage-llvm-22.md`,
+LLVM 22 API coverage is still recorded in `docs/api-coverage-llvm-22.md`,
 but that file belongs to the deprecated public-package completeness plan.
 
 ## Latest Native IR Producer Progress
 
 The active producer follow-up plan is
-`.codex/plans/cy-native-ir-producer-plan.md`. The current implementation has
+`the internal native IR producer plan`. The current implementation has
 advanced several of that plan's compatibility phases:
 
 - Pointer-to-aggregate legacy "bitcasts" are now treated as opaque-pointer
@@ -1297,7 +1297,7 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   forwards those environment variables as CMake `-D` definitions, and
   `lljit/CMakeLists.txt` also uses them as default
   cache values. `lljit/CMakeLists.txt` also auto-probes standalone Homebrew LLD
-  installs at `/opt/homebrew/opt/lld` and `/usr/local/opt/lld`, setting the LLD
+  installs at standard Homebrew LLD locations (Apple Silicon and Intel), setting the LLD
   root hint when those prefixes contain `lld/Common/Driver.h`. This keeps the
   current unavailable behavior unchanged on machines without LLD, but lets the
   in-process Mach-O linker gate turn on after installing a separate LLD build
@@ -1309,7 +1309,7 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
   the Darwin arch / macOS sysroot / deployment target, and
   `lljit_link_executable()` / `lljit_link_shared_library()` call
   `lld::macho::link(...)` in-process. In the current development environment
-  standalone Homebrew LLD is installed under `/opt/homebrew/opt/lld`, so the
+  standalone Homebrew LLD is installed under its Homebrew prefix, so the
   capability reports are available with `macho_lld_linker_found=true`.
 - `lljit.executable_linker_capabilities()` / `lljit.link_executable()` and
   `lljit.shared_library_linker_capabilities()` /
@@ -1562,11 +1562,11 @@ Important limitation: this is not complete ORC coverage yet. Unsupported deep OR
 ## Current Verification Commands
 
 ```bash
-cd /Users/bowenxu/Codes/cy-lang/lljit
+cd <path-to-lljit>
 .venv/bin/python setup.py build_ext --inplace
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 
-cd /Users/bowenxu/Codes/cy-lang
+cd <path-to-cy-lang>
 python -m unittest \
   tests.unit.test_lljit_loader \
   tests.unit.test_jit_backend \
@@ -1678,7 +1678,7 @@ import `llvmlite.binding`, import `llvmlite.ir`, create MCJIT compilers, read
 `support/support.ll`, or directly invoke compiler/linker/archive subprocesses.
 The audit still detects `llvmlite.ir.*` submodule imports so any reintroduction
 outside the approved test/tooling fixtures fails the inventory gate.
-The same command can now also write `/private/tmp/cy-lljit-migration-status.json`
+The same command can now also write `/tmp/cy-lljit-migration-status.json`
 through `--migration-status-json`. On the current development machine that report
 shows `runtime_backend_ready=true`, `eh_available=true`,
 `external_build_tools_clean=true`, all support-IR gates clean,
@@ -1756,7 +1756,7 @@ Focused verification from this milestone:
    future IR-level helper fragments must be cached/package-built rather than
    linked from `support.ll` on the hot path.
 3. Continue native producer integration cleanup from
-   `.codex/plans/cy-native-ir-producer-plan.md`: classify and fix remaining
+   `the internal native IR producer plan`: classify and fix remaining
    tuple/container/vref/exception failures as either producer metadata gaps,
    runtime backend issues, or pre-existing semantic mismatches.
 4. Add broader Cy-shaped EH validation fixtures only where they exercise real

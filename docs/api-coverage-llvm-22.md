@@ -3,10 +3,10 @@
 Deprecated for the current Cy-specific LLJIT backend direction.
 
 This file maps the public `lljit` design to LLVM 22.1.3 ORC / LLJIT headers.
-It is the coverage ledger required by `.codex/design.md` before this package can
+It is the coverage ledger required by `docs/design.md` before this package can
 claim low-level ORC / LLJIT completeness for an LLVM major line.
 
-The active design is now `.codex/cy-lang-lljit-design.md`, which intentionally
+The active design is now `docs/cy-lang-integration.md`, which intentionally
 does not require full ORC / LLJIT API coverage. Keep this file only as a
 historical audit of the old public-package plan.
 
@@ -21,21 +21,21 @@ LLVM 22.1.3
 Primary local headers used for this audit:
 
 ```text
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/LLJIT.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/Core.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/Layer.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/ThreadSafeModule.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/Mangling.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/ExecutionUtils.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/CompileUtils.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/IRCompileLayer.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/IRTransformLayer.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/ObjectTransformLayer.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/LazyReexports.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/IndirectionUtils.h
-/opt/homebrew/opt/llvm/include/llvm/ExecutionEngine/Orc/ExecutorProcessControl.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/LLJIT.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/Core.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/Layer.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/ThreadSafeModule.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/Mangling.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/ExecutionUtils.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/CompileUtils.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/IRCompileLayer.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/IRTransformLayer.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/ObjectTransformLayer.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/LazyReexports.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/IndirectionUtils.h
+<llvm-prefix>/include/llvm/ExecutionEngine/Orc/ExecutorProcessControl.h
 ```
 
 Coverage states:

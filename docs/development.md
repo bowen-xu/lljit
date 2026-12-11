@@ -31,14 +31,14 @@ python -m pip show scikit-build-core
 Check LLVM. On this machine LLVM is installed through Homebrew but is not on `PATH`:
 
 ```bash
-/opt/homebrew/opt/llvm/bin/llvm-config --version
-/opt/homebrew/opt/llvm/bin/llvm-config --components
+<llvm-prefix>/bin/llvm-config --version
+<llvm-prefix>/bin/llvm-config --components
 ```
 
 Use this CMake package path when building:
 
 ```bash
-export LLVM_DIR=/opt/homebrew/opt/llvm/lib/cmake/llvm
+export LLVM_DIR=<llvm-prefix>/lib/cmake/llvm
 ```
 
 ## Current local verification
@@ -49,7 +49,7 @@ This workspace has been verified with:
 Python: 3.12.7
 CMake: 3.29.2
 C++ compiler: Apple clang 17.0.0
-LLVM: 22.1.8 at /opt/homebrew/opt/llvm
+LLVM: 22.x at <llvm-prefix>
 scikit-build-core: 0.12.1
 ```
 
@@ -57,7 +57,7 @@ Important local note:
 
 ```text
 llvm-config is not on PATH.
-Use /opt/homebrew/opt/llvm/bin/llvm-config or pass LLVM_DIR to CMake.
+Use <llvm-prefix>/bin/llvm-config or pass LLVM_DIR to CMake.
 ```
 
 The initial CMake integration needs both C and CXX enabled because LLVM's CMake package runs C header checks for optional dependencies.
@@ -71,7 +71,7 @@ The native build links LLVM Object support so diagnostics can inspect object byt
 This is the simplest loop for checking that Python can build the native library, install `lljit` into the current Python environment, create an LLJIT engine, add LLVM IR, look up a function, and call the JIT-compiled function from Python:
 
 ```bash
-cd /Users/bowenxu/Codes/cy-lang/lljit
+cd <path-to-lljit>
 python setup.py install
 python examples/jit_add.py
 ```
@@ -79,22 +79,22 @@ python examples/jit_add.py
 PEP 517 wheel build check, without network/build isolation:
 
 ```bash
-python -m pip wheel . --no-build-isolation -w /private/tmp/lljit-wheel-test
+python -m pip wheel . --no-build-isolation -w /tmp/lljit-wheel-test
 ```
 
 Source distribution check:
 
 ```bash
-python -m build --sdist --no-isolation --outdir /private/tmp/lljit-sdist-test
-python -m pip wheel /private/tmp/lljit-sdist-test/lljit-0.0.0.tar.gz --no-build-isolation -w /private/tmp/lljit-wheel-from-sdist
+python -m build --sdist --no-isolation --outdir /tmp/lljit-sdist-test
+python -m pip wheel /tmp/lljit-sdist-test/lljit-0.0.0.tar.gz --no-build-isolation -w /tmp/lljit-wheel-from-sdist
 ```
 
 Wheel install smoke check in a clean CPython 3.12 venv:
 
 ```bash
-python -m venv /private/tmp/lljit-wheel-venv312
-/private/tmp/lljit-wheel-venv312/bin/python -m pip install /private/tmp/lljit-wheel-test/lljit-0.0.0-cp312-cp312-macosx_26_0_arm64.whl
-/private/tmp/lljit-wheel-venv312/bin/python -c "from lljit.verify import verify_smoke; print(verify_smoke().format())"
+python -m venv /tmp/lljit-wheel-venv
+/tmp/lljit-wheel-venv/bin/python -m pip install /tmp/lljit-wheel-test/lljit-*.whl
+/tmp/lljit-wheel-venv/bin/python -c "from lljit.verify import verify_smoke; print(verify_smoke().format())"
 ```
 
 Expected output:
@@ -116,12 +116,12 @@ with lljit.LLJIT() as jit:
 
 ```bash
 conda activate <env-name>
-cd /Users/bowenxu/Codes/cy-lang/lljit
+cd <path-to-lljit>
 python setup.py install
 python examples/jit_add.py
 ```
 
-On this machine `setup.py` defaults to Homebrew LLVM at `/opt/homebrew/opt/llvm/lib/cmake/llvm`. If LLVM is installed elsewhere, pass `LLVM_DIR`:
+On macOS, `setup.py` also checks common Homebrew LLVM install locations when `LLVM_DIR` is not set. If LLVM is installed elsewhere, pass `LLVM_DIR`:
 
 ```bash
 LLVM_DIR=/path/to/llvm/lib/cmake/llvm python setup.py install
@@ -130,7 +130,7 @@ LLVM_DIR=/path/to/llvm/lib/cmake/llvm python setup.py install
 If using an LLVM build that ships LLD headers and libraries, provide them with
 environment variables before rebuilding. `setup.py` forwards these values to
 CMake. CMake also auto-probes the common standalone Homebrew prefixes
-`/opt/homebrew/opt/lld` and `/usr/local/opt/lld`, so installing a separate LLD
+standard Homebrew LLD prefixes, so installing a separate LLD
 package there should make the in-process Mach-O linker available without
 manually spelling out each library path.
 
@@ -236,7 +236,7 @@ Expected current smoke output:
 
 ```text
 lljit smoke verification: ok
-native library: /Users/bowenxu/Codes/cy-lang/lljit/src/lljit/liblljit_native.dylib
+native library: ./src/lljit/liblljit_native.dylib
 native ABI version: 40
 native package version: 0.0.0
 LLVM version: 22.1.8
@@ -255,7 +255,7 @@ python -m venv --system-site-packages .venv
 Install the package in editable mode without build isolation:
 
 ```bash
-.venv/bin/python -m pip install -e . --no-build-isolation -Ccmake.define.LLVM_DIR=/opt/homebrew/opt/llvm/lib/cmake/llvm
+.venv/bin/python -m pip install -e . --no-build-isolation -Ccmake.define.LLVM_DIR=<llvm-prefix>/lib/cmake/llvm
 ```
 
 Run tests:
@@ -280,9 +280,9 @@ OK
 The materialization and static archive tests require `llvm-as`, `llc`, and `llvm-ar`. On this machine they are resolved from:
 
 ```text
-/opt/homebrew/opt/llvm/bin/llvm-as
-/opt/homebrew/opt/llvm/bin/llc
-/opt/homebrew/opt/llvm/bin/llvm-ar
+<llvm-prefix>/bin/llvm-as
+<llvm-prefix>/bin/llc
+<llvm-prefix>/bin/llvm-ar
 ```
 
 Run a direct smoke import:
@@ -300,12 +300,12 @@ arm64-apple-darwin25.3.0
 
 ## Implementation status
 
-The active design is tracked in `.codex/cy-lang-lljit-design.md`. The old
-public-package design in `.codex/design.md` is deprecated.
+The active design is tracked in `docs/cy-lang-integration.md`. The old
+public-package design in `docs/design.md` is deprecated.
 
 Current implementation coverage and known gaps are tracked in:
 
 ```text
-.codex/docs/implementation-status.md
-.codex/docs/api-coverage-llvm-22.md
+docs/implementation-status.md
+docs/api-coverage-llvm-22.md
 ```
