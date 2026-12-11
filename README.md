@@ -1,3 +1,5 @@
+> **Language**: **English** · [简体中文](README.zh-CN.md)
+
 # lljit
 
 `lljit` is an experimental Python package exposing LLVM ORC LLJIT through a narrow native `extern "C"` ABI and Python `ctypes` wrappers, built primarily as the JIT and native IR backend for the [Cy programming language](https://github.com/bowen-xu/cy-lang).
