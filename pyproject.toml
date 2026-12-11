@@ -19,6 +19,11 @@ classifiers = [
   "Topic :: Software Development :: Compilers",
 ]
 
+[project.urls]
+Homepage = "https://github.com/bowen-xu/lljit"
+Repository = "https://github.com/bowen-xu/lljit.git"
+Issues = "https://github.com/bowen-xu/lljit/issues"
+
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 build-dir = "build/{wheel_tag}"
