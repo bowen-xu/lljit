@@ -216,8 +216,6 @@ set(LLJIT_CY_SUPPORT_RUNTIME_SOURCE_NAMES
   "_time.cpp"
   "basic_types.cpp"
   "eh.cpp"
-  "hash_table.cpp"
-  "list.cpp"
   "memory.cpp"
   "vref.cpp"
 )

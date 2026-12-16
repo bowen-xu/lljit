@@ -409,12 +409,6 @@ entry:
         expected_symbols = {
             "cy_alloc",
             "cy_dealloc",
-            "cy_list_create",
-            "cy_list_free",
-            "cy_dict_create",
-            "cy_dict_free",
-            "cy_set_create",
-            "cy_set_free",
             "cy_make_vref",
             "cy_type_object_owned_result_alloc",
             "cy_type_object_owned_result_destroy",
@@ -427,7 +421,6 @@ entry:
             "_int64_to_str",
             "_uint64_to_str",
             "_bool_to_str",
-            "_str_to_str",
         }
         self.assertTrue(expected_symbols.issubset(symbols.keys()))
 
@@ -452,7 +445,7 @@ entry:
         declaration_re = re.compile(
             r"^\s*(?:const\s+)?(?:[A-Za-z_][\w:<>]*\s+|\*|\s)+([A-Za-z_]\w*)\s*\([^;]*\)\s*;"
         )
-        for header_name in ("memory.hpp", "list.hpp", "hash_table.hpp", "vref.hpp"):
+        for header_name in ("memory.hpp", "vref.hpp"):
             for line in (support_dir / header_name).read_text(encoding="utf-8").splitlines():
                 if line.strip().startswith("typedef "):
                     continue
@@ -475,7 +468,6 @@ entry:
                 "_float32_to_str",
                 "_float64_to_str",
                 "_bool_to_str",
-                "_str_to_str",
                 "cy_throw",
                 "cy_rethrow",
                 "cy_begin_catch",

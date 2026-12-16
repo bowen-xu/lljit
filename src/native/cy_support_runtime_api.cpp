@@ -8,8 +8,6 @@
 #if defined(LLJIT_ENABLE_CY_SUPPORT_RUNTIME)
 #include "basic_types.hpp"
 #include "eh.hpp"
-#include "hash_table.hpp"
-#include "list.hpp"
 #include "memory.hpp"
 #include "vref.hpp"
 
@@ -26,7 +24,6 @@ extern "C" cy_str_t _uint64_to_str(uint64_t value);
 extern "C" cy_str_t _float32_to_str(float value);
 extern "C" cy_str_t _float64_to_str(double value);
 extern "C" cy_str_t _bool_to_str(bool value);
-extern "C" cy_str_t _str_to_str(cy_str_t value);
 extern "C" int __cy_personality_v0(...);
 #endif
 
@@ -167,7 +164,6 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
     append_symbol("_float32_to_str", LLJIT_CY_FUNCTION_ADDRESS(&_float32_to_str));
     append_symbol("_float64_to_str", LLJIT_CY_FUNCTION_ADDRESS(&_float64_to_str));
     append_symbol("_bool_to_str", LLJIT_CY_FUNCTION_ADDRESS(&_bool_to_str));
-    append_symbol("_str_to_str", LLJIT_CY_FUNCTION_ADDRESS(&_str_to_str));
 
     append_symbol("cy_alloc", LLJIT_CY_FUNCTION_ADDRESS(&cy_alloc));
     append_symbol("cy_dealloc", LLJIT_CY_FUNCTION_ADDRESS(&cy_dealloc));
@@ -178,39 +174,6 @@ lljit_result_string_t lljit_cy_support_runtime_symbols(void)
     append_symbol("cy_vref_object", LLJIT_CY_FUNCTION_ADDRESS(&cy_vref_object));
     append_symbol("cy_vref_vtable", LLJIT_CY_FUNCTION_ADDRESS(&cy_vref_vtable));
     append_symbol("cy_panic_null_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_panic_null_ref));
-
-    append_symbol("cy_list_create", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_create));
-    append_symbol("cy_list_free", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_free));
-    append_symbol("cy_list_append", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_append));
-    append_symbol("cy_list_get_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_get_ref));
-    append_symbol("cy_list_len", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_len));
-    append_symbol("cy_list_slice", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_slice));
-    append_symbol("cy_list_set_slice", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_set_slice));
-    append_symbol("cy_list_elem_is_initialized", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_elem_is_initialized));
-    append_symbol("cy_list_elem_set_initialized", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_elem_set_initialized));
-    append_symbol("cy_list_elem_begin_destroy", LLJIT_CY_FUNCTION_ADDRESS(&cy_list_elem_begin_destroy));
-
-    append_symbol("cy_dict_create", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_create));
-    append_symbol("cy_dict_create_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_create_ex));
-    append_symbol("cy_dict_free", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_free));
-    append_symbol("cy_dict_free_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_free_ex));
-    append_symbol("cy_dict_set", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_set));
-    append_symbol("cy_dict_get_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_get_ref));
-    append_symbol("cy_dict_key_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_key_ref));
-    append_symbol("cy_dict_value_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_value_ref));
-    append_symbol("cy_dict_contains", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_contains));
-    append_symbol("cy_dict_remove", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_remove));
-    append_symbol("cy_dict_len", LLJIT_CY_FUNCTION_ADDRESS(&cy_dict_len));
-
-    append_symbol("cy_set_create", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_create));
-    append_symbol("cy_set_create_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_create_ex));
-    append_symbol("cy_set_free", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_free));
-    append_symbol("cy_set_free_ex", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_free_ex));
-    append_symbol("cy_set_add", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_add));
-    append_symbol("cy_set_elem_ref", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_elem_ref));
-    append_symbol("cy_set_contains", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_contains));
-    append_symbol("cy_set_remove", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_remove));
-    append_symbol("cy_set_len", LLJIT_CY_FUNCTION_ADDRESS(&cy_set_len));
 
     append_symbol("cy_throw", LLJIT_CY_FUNCTION_ADDRESS(&cy_throw));
     append_symbol("cy_rethrow", LLJIT_CY_FUNCTION_ADDRESS(&cy_rethrow));
