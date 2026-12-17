@@ -8,6 +8,7 @@ from dataclasses import replace
 from lljit import InvalidStateError
 from lljit import LLVMError
 from lljit import SymbolNotFoundError
+from lljit import build_info
 from lljit import native_library_path
 from lljit import orc
 
@@ -1046,7 +1047,9 @@ class ORCCoreHandleTests(unittest.TestCase):
             self.assertEqual(reread.allow_fp_op_fusion, "strict")
             self.assertEqual(reread.thread_model, "single")
             self.assertEqual(reread.exception_model, "dwarf-cfi")
-            self.assertEqual(reread.stack_usage_output, "stack-usage.su")
+            llvm_major = int(build_info().llvm_version.split(".", 1)[0])
+            expected_stack_usage = "" if llvm_major >= 23 else "stack-usage.su"
+            self.assertEqual(reread.stack_usage_output, expected_stack_usage)
             self.assertEqual(reread.object_filename_for_debug, "jit-object.o")
             jtmb.create_target_machine()
         finally:

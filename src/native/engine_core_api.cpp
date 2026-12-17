@@ -233,6 +233,55 @@ bool validate_enum_range(const char *name, int value, int min_value, int max_val
     return true;
 }
 
+int emit_dwarf_unwind_to_c(llvm::EmitDwarfUnwindType value)
+{
+    switch (value)
+    {
+    case llvm::EmitDwarfUnwindType::Always:
+        return 0;
+    case llvm::EmitDwarfUnwindType::NoCompactUnwind:
+        return 1;
+    case llvm::EmitDwarfUnwindType::Default:
+        return 2;
+#if LLVM_VERSION_MAJOR >= 23
+    case llvm::EmitDwarfUnwindType::DwarfOnly:
+        return 3;
+#endif
+    }
+    return static_cast<int>(value);
+}
+
+bool emit_dwarf_unwind_from_c(
+    int value,
+    llvm::EmitDwarfUnwindType &out,
+    lljit_error_t **error)
+{
+    switch (value)
+    {
+    case 0:
+        out = llvm::EmitDwarfUnwindType::Always;
+        return true;
+    case 1:
+        out = llvm::EmitDwarfUnwindType::NoCompactUnwind;
+        return true;
+    case 2:
+        out = llvm::EmitDwarfUnwindType::Default;
+        return true;
+#if LLVM_VERSION_MAJOR >= 23
+    case 3:
+        out = llvm::EmitDwarfUnwindType::DwarfOnly;
+        return true;
+#endif
+    default:
+#if LLVM_VERSION_MAJOR >= 23
+        set_error(error, "EmitDwarfUnwind must be between 0 and 3");
+#else
+        set_error(error, "EmitDwarfUnwind must be between 0 and 2");
+#endif
+        return false;
+    }
+}
+
 lljit_mc_target_options_t mc_target_options_to_c(
     const llvm::MCTargetOptions &options,
     lljit_jit_target_machine_builder_t *jtmb)
@@ -268,7 +317,7 @@ lljit_mc_target_options_t mc_target_options_to_c(
         options.X86Sse2Avx ? 1 : 0,
         options.OutputAsmVariant ? 1 : 0,
         options.OutputAsmVariant ? *options.OutputAsmVariant : 0,
-        static_cast<int>(options.EmitDwarfUnwind),
+        emit_dwarf_unwind_to_c(options.EmitDwarfUnwind),
         options.DwarfVersion,
         static_cast<int>(options.MCUseDwarfDirectory),
         static_cast<int>(options.CompressDebugSections),
@@ -320,7 +369,8 @@ bool apply_c_mc_target_options(
     const lljit_mc_target_options_t &input,
     lljit_error_t **error)
 {
-    if (!validate_enum_range("EmitDwarfUnwind", input.emit_dwarf_unwind, 0, 2, error) ||
+    llvm::EmitDwarfUnwindType emit_dwarf_unwind = llvm::EmitDwarfUnwindType::Default;
+    if (!emit_dwarf_unwind_from_c(input.emit_dwarf_unwind, emit_dwarf_unwind, error) ||
         !validate_enum_range("DwarfDirectory", input.mc_use_dwarf_directory, 0, 2, error) ||
         !validate_enum_range("DebugCompressionType", input.compress_debug_sections, 0, 2, error))
         return false;
@@ -344,7 +394,7 @@ bool apply_c_mc_target_options(
     options.X86RelaxRelocations = input.x86_relax_relocations != 0;
     options.X86Sse2Avx = input.x86_sse2avx != 0;
     options.OutputAsmVariant = input.output_asm_variant_present ? std::optional<unsigned>(input.output_asm_variant) : std::nullopt;
-    options.EmitDwarfUnwind = static_cast<llvm::EmitDwarfUnwindType>(input.emit_dwarf_unwind);
+    options.EmitDwarfUnwind = emit_dwarf_unwind;
     options.DwarfVersion = input.dwarf_version;
     options.MCUseDwarfDirectory = static_cast<llvm::MCTargetOptions::DwarfDirectory>(input.mc_use_dwarf_directory);
     options.CompressDebugSections = static_cast<llvm::DebugCompressionType>(input.compress_debug_sections);
@@ -374,10 +424,19 @@ lljit_target_options_t target_options_to_c(
     return {
         options.BinutilsVersion.first,
         options.BinutilsVersion.second,
+#if LLVM_VERSION_MAJOR < 23
         options.NoInfsFPMath ? 1 : 0,
         options.NoNaNsFPMath ? 1 : 0,
+#else
+        0,
+        0,
+#endif
         options.NoTrappingFPMath ? 1 : 0,
+#if LLVM_VERSION_MAJOR < 23
         options.NoSignedZerosFPMath ? 1 : 0,
+#else
+        0,
+#endif
         options.EnableAIXExtendedAltivecABI ? 1 : 0,
         options.HonorSignDependentRoundingFPMathOption ? 1 : 0,
         options.NoZerosInBSS ? 1 : 0,
@@ -427,7 +486,11 @@ lljit_target_options_t target_options_to_c(
         options.MisExpect ? 1 : 0,
         options.XCOFFReadOnlyPointers ? 1 : 0,
         options.VerifyArgABICompliance ? 1 : 0,
+#if LLVM_VERSION_MAJOR < 23
         options.StackUsageOutput.c_str(),
+#else
+        "",
+#endif
         options.LoopAlignment,
         static_cast<int>(options.FloatABIType),
         static_cast<int>(options.AllowFPOpFusion),
@@ -465,10 +528,14 @@ bool apply_c_target_options(llvm::TargetOptions &options, const lljit_target_opt
     }
 
     options.BinutilsVersion = {input.binutils_version_major, input.binutils_version_minor};
+#if LLVM_VERSION_MAJOR < 23
     options.NoInfsFPMath = input.no_infs_fp_math != 0;
     options.NoNaNsFPMath = input.no_nans_fp_math != 0;
+#endif
     options.NoTrappingFPMath = input.no_trapping_fp_math != 0;
+#if LLVM_VERSION_MAJOR < 23
     options.NoSignedZerosFPMath = input.no_signed_zeros_fp_math != 0;
+#endif
     options.EnableAIXExtendedAltivecABI = input.enable_aix_extended_altivec_abi != 0;
     options.HonorSignDependentRoundingFPMathOption = input.honor_sign_dependent_rounding_fp_math_option != 0;
     options.NoZerosInBSS = input.no_zeros_in_bss != 0;
@@ -526,7 +593,9 @@ bool apply_c_target_options(llvm::TargetOptions &options, const lljit_target_opt
     options.MisExpect = input.mis_expect != 0;
     options.XCOFFReadOnlyPointers = input.xcoff_read_only_pointers != 0;
     options.VerifyArgABICompliance = input.verify_arg_abi_compliance != 0;
+#if LLVM_VERSION_MAJOR < 23
     options.StackUsageOutput = input.stack_usage_output ? input.stack_usage_output : "";
+#endif
     options.LoopAlignment = input.loop_alignment;
     options.FloatABIType = static_cast<llvm::FloatABI::ABIType>(input.float_abi_type);
     options.AllowFPOpFusion = static_cast<llvm::FPOpFusion::FPOpFusionMode>(input.allow_fp_op_fusion);
@@ -643,11 +712,21 @@ llvm::Error configure_jit_builder(
 
     if (options && options->use_jitlink > 0)
     {
+#if LLVM_VERSION_MAJOR >= 23
+        builder.setObjectLinkingLayerCreator(
+            [](llvm::orc::ExecutionSession &execution_session,
+               llvm::jitlink::JITLinkMemoryManager &memory_manager)
+                -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
+                return std::make_unique<llvm::orc::ObjectLinkingLayer>(
+                    execution_session, memory_manager);
+            });
+#else
         builder.setObjectLinkingLayerCreator(
             [](llvm::orc::ExecutionSession &execution_session)
                 -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
                 return std::make_unique<llvm::orc::ObjectLinkingLayer>(execution_session);
             });
+#endif
     }
 
     if (options && (options->pre_platform_eh_frame_registration_plugin ||

@@ -173,7 +173,7 @@ _EXCEPTION_HANDLING = {
     "zos": 7,
 }
 
-_EMIT_DWARF_UNWIND = {"always": 0, "no-compact-unwind": 1, "default": 2}
+_EMIT_DWARF_UNWIND = {"always": 0, "no-compact-unwind": 1, "default": 2, "dwarf-only": 3}
 
 _DWARF_DIRECTORY = {"disable": 0, "enable": 1, "default": 2}
 

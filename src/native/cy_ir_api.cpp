@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "llvm/Config/llvm-config.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -1761,7 +1762,11 @@ lljit_result_u64_t lljit_cy_ir_block_is_terminated(lljit_cy_ir_block_t *block)
 {
     if (!block || !block->block || !block->context || block->context->closed)
         return {0, 0, make_lljit_error_ptr("Cy IR block is null or closed")};
+#if LLVM_VERSION_MAJOR >= 23
+    return {1, block->block->hasTerminator() ? 1u : 0u, nullptr};
+#else
     return {1, block->block->getTerminator() ? 1u : 0u, nullptr};
+#endif
 }
 
 lljit_result_u64_t lljit_cy_ir_block_is_empty(lljit_cy_ir_block_t *block)
